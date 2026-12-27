@@ -7,6 +7,7 @@ import posixpath
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
@@ -17,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import aiohttp
+import psutil
 
 TAG = "b13729"
 BASE_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{TAG}/"
@@ -235,6 +237,21 @@ def _environment(bin_dir: Path, extra: dict[str, str] | None = None) -> dict[str
     return env | (extra or {})
 
 
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _exit_reason(code: int) -> str:
+    if code >= 0:
+        return f"exit code {code}"
+    try:
+        return f"crashed with {signal.Signals(-code).name}"
+    except ValueError:
+        return f"crashed with signal {-code}"
+
+
 def parse_devices(text: str) -> list[tuple[str, str, int, int]]:
     """(name, description, total bytes, free bytes) from `llama-server --list-devices`."""
     found = re.findall(r"^\s+(\S+): (.*) \((\d+) MiB, (\d+) MiB free\)\s*$", text, re.MULTILINE)
@@ -409,3 +426,66 @@ class _Child:
             except asyncio.TimeoutError:
                 self.process.kill()
         await self.wait()
+
+
+def _failure(name: str, child: _Child) -> EngineError:
+    """Why a program ended, with the log lines that say most."""
+    telling = re.compile(r"error|fail|unable|unknown|cannot|abort|assert|out of memory", re.IGNORECASE)
+    lines = [re.sub(r"^\d+\.\d+\.\d+\.\d+ \w ", "", line) for line in child.lines if line.strip()]
+    useful = [line for line in lines if telling.search(line)] or lines
+    return EngineError(f"{name} stopped ({_exit_reason(child.process.returncode)}):\n" + "\n".join(useful[-6:]))
+
+
+class Helper:
+    """ggml-rpc-server, lending this computer's devices to a lead. Only reachable on 127.0.0.1."""
+
+    def __init__(self, bin_dir: Path, workdir: Path, devices: list[str] | None = None):
+        self.bin_dir, self.workdir, self.devices = Path(bin_dir), Path(workdir), devices
+        self._child: _Child | None = None
+
+    @property
+    def alive(self) -> bool:
+        return self._child is not None and self._child.alive
+
+    @property
+    def pid(self) -> int:
+        return self._child.pid
+
+    async def start(self) -> int:
+        port = _free_port()
+        argv = [str(self.bin_dir / _program("ggml-rpc-server")), "--host", "127.0.0.1", "--port", str(port), "-c"]
+        if self.devices:
+            argv += ["-d", ",".join(self.devices)]
+        extra = {"GGML_RPC_NO_RDMA": "1", "GGML_NO_BACKTRACE": "1", "LLAMA_CACHE": str(self.workdir / "cache")}
+        self._child = _Child(argv, _environment(self.bin_dir, extra), self.workdir / "helper.log")
+        await self._child.start()
+        try:
+            await asyncio.wait_for(self._listening(port), 60)
+        except asyncio.TimeoutError:
+            await self.stop()
+            raise EngineError("ggml-rpc-server did not start within a minute.") from None
+        except BaseException:
+            await self.stop()
+            raise
+        return port
+
+    async def _listening(self, port: int) -> None:
+        """Waits for our own process to open the port. Connecting to try it would take up the server."""
+        process = psutil.Process(self._child.pid)
+        while True:
+            if not self._child.alive:
+                await self._child.wait()
+                raise _failure("ggml-rpc-server", self._child)
+            try:
+                if any(c.status == psutil.CONN_LISTEN and c.laddr.port == port for c in process.net_connections("tcp")):
+                    return
+            except psutil.NoSuchProcess:
+                pass
+            await asyncio.sleep(0.05)
+
+    async def wait_exit(self) -> int:
+        return await self._child.wait()
+
+    async def stop(self) -> None:
+        if self._child:
+            await self._child.stop()

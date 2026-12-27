@@ -357,3 +357,25 @@ async def test_watchdog_kills_the_child_when_its_owner_goes_away():
         watchdog.wait(5)
     finally:
         child.kill()
+
+
+def listening(process: psutil.Process) -> set[tuple[str, int]]:
+    return {(c.laddr.ip, c.laddr.port) for c in process.net_connections("tcp") if c.status == psutil.CONN_LISTEN}
+
+
+async def test_helper_listens_only_on_this_computer(engine_dir, tmp_path):
+    helper = engine.Helper(engine_dir, tmp_path)
+    port = await helper.start()
+    try:
+        assert helper.alive
+        assert listening(psutil.Process(helper.pid)) == {("127.0.0.1", port)}
+    finally:
+        await helper.stop()
+    assert not helper.alive
+
+
+async def test_helper_says_why_it_did_not_start(engine_dir, tmp_path):
+    helper = engine.Helper(engine_dir, tmp_path, devices=["CUDA7"])
+    with pytest.raises(engine.EngineError, match="unknown device: CUDA7"):
+        await helper.start()
+    assert not helper.alive
