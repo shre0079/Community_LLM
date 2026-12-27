@@ -3,7 +3,8 @@ import os
 import tempfile
 from pathlib import Path
 
-from cryptography.hazmat.primitives import serialization
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 
@@ -33,3 +34,36 @@ def load_or_create_key(path: Path) -> ec.EllipticCurvePrivateKey:
         )
         write_private(path, pem)
     return serialization.load_pem_private_key(path.read_bytes(), password=None)
+
+
+def public_bytes(key: ec.EllipticCurvePrivateKey) -> bytes:
+    """The public half of a key, as DER SubjectPublicKeyInfo."""
+    return _der(key.public_key())
+
+
+def _der(public_key) -> bytes:
+    return public_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def make_csr(key: ec.EllipticCurvePrivateKey) -> bytes:
+    request = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([]))
+    return request.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+
+
+def _csr_key(csr_pem: bytes) -> ec.EllipticCurvePublicKey:
+    try:
+        request = x509.load_pem_x509_csr(csr_pem)
+        key = request.public_key()
+        signed = request.is_signature_valid
+    except Exception as e:  # the parser raises several unrelated types
+        raise ValueError("not a certificate request") from e
+    if not signed:
+        raise ValueError("the certificate request has a bad signature")
+    if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
+        raise ValueError("the key must be P-256")
+    return key
+
+
+def csr_public_key(csr_pem: bytes) -> bytes:
+    """The key a request asks to have certified, after checking the request is signed with it."""
+    return _der(_csr_key(csr_pem))

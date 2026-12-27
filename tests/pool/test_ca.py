@@ -1,8 +1,12 @@
+import base64
 import os
 import stat
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.hazmat.primitives.serialization import Encoding
 
 from pool import ca
 
@@ -34,3 +38,30 @@ def test_damaged_key_is_not_silently_replaced(tmp_path):
     with pytest.raises(ValueError):
         ca.load_or_create_key(tmp_path / "me.key")
     assert (tmp_path / "me.key").read_bytes() == b"rubbish"
+
+
+def test_csr_gives_back_the_public_key():
+    key = ca.new_key()
+    assert ca.csr_public_key(ca.make_csr(key)) == ca.public_bytes(key)
+
+
+def test_csr_with_a_broken_signature_is_refused():
+    pem = ca.make_csr(ca.new_key())
+    der = bytearray(x509.load_pem_x509_csr(pem).public_bytes(Encoding.DER))
+    der[-1] ^= 1
+    broken = b"-----BEGIN CERTIFICATE REQUEST-----\n" + base64.encodebytes(bytes(der)) + b"-----END CERTIFICATE REQUEST-----\n"
+    with pytest.raises(ValueError):
+        ca.csr_public_key(broken)
+
+
+@pytest.mark.parametrize("key", [ec.generate_private_key(ec.SECP384R1()), rsa.generate_private_key(65537, 2048)])
+def test_csr_with_another_kind_of_key_is_refused(key):
+    pem = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([])).sign(key, hashes.SHA256()).public_bytes(Encoding.PEM)
+    with pytest.raises(ValueError):
+        ca.csr_public_key(pem)
+
+
+@pytest.mark.parametrize("junk", [b"", b"hello", b"-----BEGIN CERTIFICATE REQUEST-----\nAAAA\n-----END CERTIFICATE REQUEST-----\n"])
+def test_junk_is_not_a_csr(junk):
+    with pytest.raises(ValueError):
+        ca.csr_public_key(junk)
