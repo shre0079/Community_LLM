@@ -23,7 +23,8 @@ def byte_alphabet() -> list[str]:
     return [table[b] for b in range(256)]
 
 
-def build(path: Path) -> Path:
+def build(path: Path, hindi: bool = False) -> Path:
+    """With hindi=True it always writes "न👋न👋…", letters that take three and four tokens each."""
     alphabet = byte_alphabet()
     words = ["Ġpool", "Ġthe", "Ġgpu", "Ġfast", "Ġchat", "Ġline"]
     special = ["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
@@ -64,7 +65,14 @@ def build(path: Path) -> Path:
     for i, t in enumerate(tokens):
         if t not in allowed:
             head[i] = 0
-    w.add_tensor("token_embd.weight", rand(len(tokens), WIDTH) * 8)
+    embed, mix = rand(len(tokens), WIDTH) * 8, 1.0
+    if hindi:  # the layers do nothing, and each byte leads to the next
+        mix, chain = 0.0, "\nन👋न".encode()[:-2]
+        embed[:], head[:] = 0, 0
+        for i, (byte, following) in enumerate(zip(chain, chain[1:])):
+            embed[byte, i] = 1
+            head[following, i] = 1
+    w.add_tensor("token_embd.weight", embed)
     w.add_tensor("output_norm.weight", np.ones(WIDTH, np.float32))
     w.add_tensor("output.weight", head)
     for i in range(LAYERS):
@@ -73,11 +81,12 @@ def build(path: Path) -> Path:
             w.add_tensor(b + n + ".weight", np.ones(WIDTH, np.float32))
         for n in ("attn_q_norm", "attn_k_norm"):
             w.add_tensor(b + n + ".weight", np.ones(HEAD_DIM, np.float32))
-        for n in ("attn_q", "attn_k", "attn_v", "attn_output"):
+        for n in ("attn_q", "attn_k", "attn_v"):
             w.add_tensor(b + n + ".weight", rand(WIDTH, WIDTH))
+        w.add_tensor(b + "attn_output.weight", rand(WIDTH, WIDTH) * np.float16(mix))
         w.add_tensor(b + "ffn_gate_inp.weight", rand(EXPERTS, WIDTH))
         for n in ("ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"):
-            w.add_tensor(b + n + ".weight", rand(EXPERTS, FF, WIDTH))
+            w.add_tensor(b + n + ".weight", rand(EXPERTS, FF, WIDTH) * np.float16(mix))
     w.write_header_to_file()
     w.write_kv_data_to_file()
     w.write_tensors_to_file()
