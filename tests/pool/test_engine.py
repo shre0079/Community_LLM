@@ -648,3 +648,68 @@ async def test_a_dead_helper_fails_the_line_promptly(engine_dir, tiny_model, tmp
             await asyncio.wait_for(run.words(PROMPT, 8, reuse=False), 20)
         await asyncio.wait_for(run.lead.wait_exit(), 20)
         assert not run.lead.alive
+
+
+class Counter:
+    """A TCP proxy between a lead and a helper that counts bytes and request-answer turns."""
+
+    def __init__(self):
+        self.sent = self.received = self.turns = 0
+        self.last, self.servers = None, []
+
+    async def __call__(self, target: int) -> int:
+        async def pump(reader, writer, to_helper: bool):
+            while data := await reader.read(1 << 20):
+                if to_helper:
+                    self.sent += len(data)
+                else:
+                    self.received += len(data)
+                    self.turns += self.last is True
+                self.last = to_helper
+                writer.write(data)
+                await writer.drain()
+            writer.close()
+
+        async def handle(reader, writer):
+            there = await asyncio.open_connection("127.0.0.1", target)
+            await asyncio.gather(pump(reader, there[1], True), pump(there[0], writer, False), return_exceptions=True)
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        self.servers.append(server)
+        return server.sockets[0].getsockname()[1]
+
+
+VOCAB_EXTRA = 50_000
+
+
+@pytest.fixture(scope="module")
+def wide_model(tmp_path_factory) -> Path:
+    """The tiny model with a big vocabulary, so scores for every word would stand out in the traffic."""
+    import tiny_model
+
+    with pytest.MonkeyPatch.context() as patch:
+        short = tiny_model.byte_alphabet()
+        patch.setattr(tiny_model, "byte_alphabet", lambda: short + [f"w{i}" for i in range(VOCAB_EXTRA)])
+        return tiny_model.build(tmp_path_factory.mktemp("wide") / "wide.gguf")
+
+
+async def test_each_token_crosses_to_a_helper_without_the_whole_vocabulary(engine_dir, wide_model, tmp_path):
+    counters = [Counter(), Counter()]
+    ahead = iter(counters)
+    async with Running(engine_dir, tmp_path, wide_model, helpers=(5, 3), lead=4, via=lambda p: next(ahead)(p)) as run:
+
+        async def cost(count: int) -> list[tuple[int, int]]:
+            before = [(c.received, c.turns) for c in counters]
+            await run.words(PROMPT, count, reuse=False)
+            return [(c.received - r, c.turns - t) for c, (r, t) in zip(counters, before)]
+
+        await cost(8)
+        short, long = await cost(8), await cost(72)
+    per_token = [((b1 - b0) / 64, (t1 - t0) / 64) for (b0, t0), (b1, t1) in zip(short, long)]
+    print("bytes and round trips per token from each helper:", per_token)
+    hidden, vocab = 256, 265 + VOCAB_EXTRA
+    for received, turns in per_token:
+        assert hidden * 4 <= received < hidden * 4 * 1.2 < vocab * 4 / 100
+        assert 0.9 <= turns <= 1.1
+    for server in counters[0].servers + counters[1].servers:
+        server.close()
