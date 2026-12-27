@@ -1,8 +1,11 @@
 """Suggested models, and which file of a model suits this pool."""
 import asyncio
+import hashlib
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import quote
 
 import aiohttp
@@ -127,3 +130,69 @@ async def fetch_info(session: aiohttp.ClientSession, file: ModelFile, base: str 
             if not more or len(data) >= most:
                 raise ValueError(f"could not read the header of {file.path}") from None
             wanted = max(need.bytes, 2 * len(data))
+
+
+def sha256_file(path: str | Path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+async def _matches(path: Path, file: ModelFile) -> bool:
+    return path.stat().st_size == file.size and await asyncio.to_thread(sha256_file, path) == file.sha256
+
+
+async def _fetch_rest(
+    session: aiohttp.ClientSession, file: ModelFile, url: str, part: Path,
+    progress: Callable[[float], None] | None,
+) -> None:
+    """Appends what is missing to the .part file, or starts over if the server cannot resume."""
+    have = part.stat().st_size if part.exists() else 0
+    if have == file.size:
+        return
+    headers = {"Accept-Encoding": "identity"} | ({"Range": f"bytes={have}-"} if have else {})
+    patient = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=60)
+    async with session.get(url, headers=headers, timeout=patient) as response:
+        if response.status not in (200, 206):
+            raise ValueError(f"Hugging Face answered {response.status} for {url}")
+        resumed = response.status == 206 and response.headers.get("Content-Range", "").startswith(f"bytes {have}-")
+        if response.status == 206 and not resumed:
+            raise ValueError("Hugging Face sent the wrong part of the file")
+        have = have if resumed else 0
+        with open(part, "ab" if resumed else "wb") as out:
+            async for chunk in response.content.iter_chunked(1 << 20):
+                have += len(chunk)
+                if have > file.size:
+                    break
+                out.write(chunk)
+                if progress:
+                    progress(have / file.size)
+    if have > file.size:
+        part.unlink()
+        raise ValueError(f"{file.path} is longer than it should be")
+
+
+async def download(
+    session: aiohttp.ClientSession, file: ModelFile, dest: Path,
+    progress: Callable[[float], None] | None = None, base: str = HF,
+) -> Path:
+    """Fetches a model file and checks it. An interrupted download carries on from where it stopped.
+
+    Raises ConnectionError if cut off (call again to resume) and ValueError if the file is wrong.
+    """
+    if dest.exists() and await _matches(dest, file):
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    if part.exists() and part.stat().st_size > file.size:
+        part.unlink()
+    try:
+        await _fetch_rest(session, file, _url(file, base), part, progress)
+    except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+        raise ConnectionError(f"the download of {file.path} was cut off") from error
+    if part.stat().st_size < file.size:
+        raise ConnectionError(f"the download of {file.path} was cut off")
+    if not await _matches(part, file):
+        part.unlink()
+        raise ValueError(f"{file.path} did not match its checksum and was deleted")
+    os.replace(part, dest)
+    return dest

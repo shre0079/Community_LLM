@@ -5,7 +5,7 @@ import pytest
 from aiohttp import web
 
 from pool import catalog
-from pool.catalog import SUGGESTED, ModelFile, fetch_info, list_files
+from pool.catalog import SUGGESTED, ModelFile, download, fetch_info, list_files, sha256_file
 from pool.gguf import read_file
 
 REPO = "someone/Model-GGUF"
@@ -166,3 +166,48 @@ async def test_header_that_is_too_long_or_damaged_is_refused(hub, session, monke
     monkeypatch.setattr(catalog, "MAX_PREFIX", 4000)
     with pytest.raises(ValueError):
         await fetch_info(session, remote(hub, "long.gguf", tiny[:100_000]), hub.base)
+
+
+DATA = bytes(range(256)) * 20_000  # 5 MB
+
+
+async def test_downloads_and_checks_a_file(hub, session, tmp_path):
+    file = remote(hub, "M-Q8_0.gguf", DATA)
+    seen, dest = [], tmp_path / "models" / "m.gguf"
+    assert await download(session, file, dest, seen.append, hub.base) == dest
+    assert dest.read_bytes() == DATA and sha256_file(dest) == file.sha256
+    assert seen == sorted(seen) and seen[-1] == 1
+    assert list(dest.parent.iterdir()) == [dest]
+    await download(session, file, dest, base=hub.base)
+    assert len(hub.ranges) == 1  # already there: nothing is fetched again
+
+
+@pytest.mark.parametrize("ignore_range", [False, True])
+async def test_an_interrupted_download_resumes(hub, session, tmp_path, ignore_range):
+    file = remote(hub, "M-Q8_0.gguf", DATA)
+    dest = tmp_path / "m.gguf"
+    hub.cut_after = 2_000_000
+    with pytest.raises(ConnectionError):
+        await download(session, file, dest, base=hub.base)
+    have = (tmp_path / "m.gguf.part").stat().st_size
+    assert 0 < have <= 2_000_000 and not dest.exists()
+    hub.ignore_range = ignore_range
+    await download(session, file, dest, base=hub.base)
+    assert dest.read_bytes() == DATA and hub.ranges[-1] == f"bytes={have}-"
+
+
+@pytest.mark.parametrize("served", [DATA[:-1] + b"!", DATA + b"extra"])
+async def test_a_wrong_file_is_deleted(hub, session, tmp_path, served):
+    file = remote(hub, "M-Q8_0.gguf", DATA)
+    hub.files[file.path] = served
+    with pytest.raises(ValueError):
+        await download(session, file, tmp_path / "m.gguf", base=hub.base)
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_a_stale_file_is_replaced(hub, session, tmp_path):
+    file = remote(hub, "M-Q8_0.gguf", DATA)
+    (tmp_path / "m.gguf").write_bytes(b"old")
+    (tmp_path / "m.gguf.part").write_bytes(DATA + b"too long")
+    await download(session, file, tmp_path / "m.gguf", base=hub.base)
+    assert (tmp_path / "m.gguf").read_bytes() == DATA
