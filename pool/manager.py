@@ -285,12 +285,12 @@ class Manager:
         folder.mkdir(exist_ok=True)
         path = folder / f"{file.sha256}.gguf"
         if path.exists() and await self._sha256(path) == file.sha256:
-            path.touch()
+            catalog.mark_used(path)
             return path
         part = path.with_name(path.name + ".part")
         missing = file.size - (part.stat().st_size if part.exists() else 0)
         keep = {self.model.path if self.model else None, part}
-        old = sorted((p for p in folder.iterdir() if p not in keep), key=lambda p: p.stat().st_mtime, reverse=True)
+        old = sorted((p for p in folder.iterdir() if p not in keep), key=lambda p: p.stat().st_atime, reverse=True)
         for p in old[KEEP_MODELS - 1:]:
             p.unlink()
         if (free := shutil.disk_usage(folder).free) < missing + 2_000_000_000:
