@@ -407,9 +407,13 @@ class _Child:
             if rest:
                 out.write(rest[: self.cap - written])
                 self.lines.append(rest.decode(errors="replace").rstrip())
+            await self.process.wait()
+        except asyncio.CancelledError:  # the app is shutting down without having stopped us
+            if self.alive:
+                self.process.kill()
+            raise
         finally:
             out.close()
-            await self.process.wait()
             if isinstance(guard, subprocess.Popen):
                 guard.kill()
                 guard.wait()

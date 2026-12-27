@@ -739,3 +739,19 @@ asyncio.run(main())
         await until(lambda: all(map(gone, pids)))
     finally:
         app.kill()
+
+
+async def test_leaving_without_stopping_neither_hangs_nor_leaves_a_child(tmp_path):
+    script = f"""
+import asyncio, os, sys
+from pool import engine
+async def main():
+    child = engine._Child([sys.executable, "-c", "import time; time.sleep(60)"], dict(os.environ), r"{tmp_path / 'c.log'}")
+    await child.start()
+    print(child.pid, flush=True)
+    await asyncio.sleep(0.2)
+asyncio.run(main())
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=ROOT, timeout=20)
+    assert done.returncode == 0, done.stderr
+    await until(lambda: gone(int(done.stdout)))
