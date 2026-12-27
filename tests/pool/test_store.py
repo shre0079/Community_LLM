@@ -206,7 +206,9 @@ def test_nothing_readable_reaches_the_disk(db, tmp_path):
 
 
 @pytest.mark.parametrize("damage", [
-    "UPDATE pieces SET data=substr(data,1,length(data)-1)||x'00' WHERE n=1",
+    "UPDATE pieces SET data=CAST(substr(data,1,length(data)-1)||"
+    "CASE WHEN substr(data,-1)=x'00' THEN x'01' ELSE x'00' END AS BLOB) WHERE n=1",
+    "UPDATE pieces SET data='not even a blob' WHERE n=1",
     "UPDATE pieces SET data=(SELECT data FROM pieces WHERE chat_id='c2' AND n=1) WHERE chat_id='c1' AND n=1",
     "UPDATE pieces SET data=(SELECT data FROM pieces WHERE chat_id='c1' AND n=0) WHERE chat_id='c1' AND n=1",
     "UPDATE pieces SET data=(SELECT prompt FROM chats WHERE id='c1') WHERE chat_id='c1' AND n=0",
@@ -226,14 +228,14 @@ def test_tampering_is_noticed(db, tmp_path, damage):
 
 def test_saved_pieces_survive_a_killed_process(tmp_path):
     script = (
-        "import sys, time\\n"
-        "from pool import store\\n"
-        "db = store.Store(sys.argv[1])\\n"
-        "db.chat_start('c1', 'abc', [1])\\n"
-        "for n in range(500):\\n"
-        "    db.chat_append('c1', [n], str(n))\\n"
-        "print('saved', flush=True)\\n"
-        "time.sleep(60)\\n"
+        "import sys, time\n"
+        "from pool import store\n"
+        "db = store.Store(sys.argv[1])\n"
+        "db.chat_start('c1', 'abc', [1])\n"
+        "for n in range(500):\n"
+        "    db.chat_append('c1', [n], str(n))\n"
+        "print('saved', flush=True)\n"
+        "time.sleep(60)\n"
     )
     child = subprocess.Popen([sys.executable, "-c", script, str(tmp_path)], stdout=subprocess.PIPE, cwd=ROOT)
     try:

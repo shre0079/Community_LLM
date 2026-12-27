@@ -199,10 +199,10 @@ class Store:
 
     def chat(self, chat_id: str) -> ChatRecord | None:
         """Raises ValueError if the saved chat was altered."""
-        row = self._db.execute("SELECT member_id, prompt, finished FROM chats WHERE id=?", (chat_id,)).fetchone()
+        row = self._db.execute("SELECT member_id, CAST(prompt AS BLOB), finished FROM chats WHERE id=?", (chat_id,)).fetchone()
         if not row:
             return None
-        rows = self._db.execute("SELECT n, data FROM pieces WHERE chat_id=? ORDER BY n", (chat_id,)).fetchall()
+        rows = self._db.execute("SELECT n, CAST(data AS BLOB) FROM pieces WHERE chat_id=? ORDER BY n", (chat_id,)).fetchall()
         if [n for n, _ in rows] != list(range(len(rows))):
             raise ValueError("pieces of this chat are missing")
         pieces = [self._opened(data, chat_id, n) for n, data in rows]
