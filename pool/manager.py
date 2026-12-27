@@ -4,6 +4,7 @@ import logging
 import platform
 import shutil
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -23,6 +24,16 @@ log = logging.getLogger("pool")
 KEEP_CHATS = 24 * 3600
 KEEP_MODELS = 2
 CERTIFICATE_HOURS = 7 * 24  # renewed every day
+
+
+async def _keep_going(work: Callable[[], Awaitable]) -> None:
+    """Starts endless work again if something unforeseen ends it. The manager app should run for weeks."""
+    while True:
+        try:
+            await work()
+        except Exception:
+            log.exception("something went wrong, trying again")
+            await asyncio.sleep(5)
 
 
 @dataclass
@@ -78,7 +89,7 @@ class Manager:
         print(f"Other machines must be able to reach port {self.port} on this computer.", flush=True)
         bring_back = asyncio.create_task(self._bring_back())
         try:
-            await asyncio.gather(self.lines.run(), self._tell_machines(), self._keep_house())
+            await asyncio.gather(self.lines.run(), _keep_going(self._tell_machines), _keep_going(self._keep_house))
         finally:
             bring_back.cancel()
             if self._fetch:
