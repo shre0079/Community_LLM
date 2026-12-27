@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pool chat</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--ink:#10211d;--soft:#4b5f59;--rule:#c9d6d0;--green:#00463c;--lime:#e6f5c8;--coral:#ff6f59;--coral-ink:#2b0701;--panel:#f1f9e2;--bad:#b3321f;--btn:#00463c;--btn-ink:#e6f5c8}
+@media(prefers-color-scheme:dark){:root{--bg:#0c1a17;--ink:#e8f0ea;--soft:#a9bcb4;--rule:#2c443d;--panel:#12332b;--bad:#ffa595;--btn:#e6f5c8;--btn-ink:#00352d}}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-wrap:anywhere}
+h1,h2,h3{font-family:"Inter Tight",Inter,system-ui,sans-serif;line-height:1.12;margin:0;text-wrap:balance}
+h1{font-size:clamp(24px,4vw,32px)}h2{font-size:clamp(21px,2.6vw,26px);margin-bottom:12px}h3{font-size:18px}
+p{margin:0 0 10px;max-width:68ch}
+header{background:var(--green);color:var(--lime);padding:18px max(16px,calc(50vw - 410px))}
+header p{margin:4px 0 0;color:#d3e5c4}
+main{padding:0 max(16px,calc(50vw - 410px)) 48px}
+section{padding-top:28px}
+button,select,input{font:600 16px Inter,system-ui,sans-serif;min-height:44px;border-radius:6px;padding:8px 14px}
+button{background:var(--btn);color:var(--btn-ink);border:2px solid var(--btn);cursor:pointer;min-width:44px}
+button.quiet{background:transparent;color:var(--ink);border-color:var(--rule)}
+button.bad{background:var(--coral);border-color:var(--coral);color:var(--coral-ink)}
+button:disabled{opacity:.45;cursor:default}
+input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);font-weight:400;max-width:100%}
+:focus-visible{outline:3px solid var(--coral);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.soft{color:var(--soft);font-size:14px}
+.trouble{background:var(--coral);color:var(--coral-ink);padding:10px max(16px,calc(50vw - 410px));font-weight:600;margin:0;max-width:none}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.pane{padding-top:32px}
+.code{font:700 clamp(52px,17vw,96px)/1.1 "Inter Tight",Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.04em;margin:18px 0;white-space:nowrap}
+.strip{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;padding:10px max(16px,calc(50vw - 410px));border-bottom:1px solid var(--rule);font-size:14px}
+.switch{display:inline-flex;gap:10px;align-items:center;background:transparent;color:var(--ink);border-color:var(--rule);font-size:14px}
+.switch i{width:36px;height:20px;border-radius:20px;background:var(--soft);position:relative;flex:none}
+.switch i::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--bg);transition:transform .2s}
+.switch[aria-checked=true] i{background:var(--btn)}.switch[aria-checked=true] i::after{transform:translateX(16px)}
+.tag{background:var(--coral);color:var(--coral-ink);border-radius:4px;padding:2px 8px;font-weight:600}
+#log{display:flex;flex-direction:column;gap:14px;padding:20px 0;min-height:40vh}
+.msg{max-width:100%}
+.msg.user{align-self:flex-end;max-width:85%;background:var(--panel);border-radius:12px 12px 2px 12px;padding:10px 14px;white-space:pre-wrap}
+.msg .note{color:var(--bad);font-weight:600;margin:6px 0 0}
+.answer{white-space:pre-wrap}
+.composer{position:sticky;bottom:0;background:var(--bg);padding:10px 0 14px;border-top:1px solid var(--rule)}
+.composer .row{flex-wrap:nowrap;align-items:flex-end}
+textarea{flex:1;font:16px/1.45 Inter,system-ui,sans-serif;min-height:52px;max-height:40vh;padding:12px;border-radius:8px;border:2px solid var(--rule);background:var(--bg);color:var(--ink);resize:vertical}
+summary{cursor:pointer;min-height:44px;display:list-item;line-height:44px;font-weight:600}
+.think>div{white-space:pre-wrap;color:var(--soft);font-size:14px;border-left:3px solid var(--rule);padding-left:12px;margin-bottom:10px}
+.answer>*{margin:0 0 10px;max-width:none}.answer>:last-child{margin-bottom:0}
+.answer{white-space:normal}
+.answer p,.answer li,.answer blockquote{white-space:pre-wrap}
+.answer h3,.answer h4,.answer h5,.answer h6{font-size:18px;margin-top:6px}
+.answer ul,.answer ol{padding-left:24px}
+.answer blockquote{border-left:3px solid var(--rule);padding-left:12px;color:var(--soft)}
+.answer a{color:inherit;text-underline-offset:3px}
+.answer code{font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--panel);border-radius:4px;padding:1px 4px}
+.answer pre{margin:0;overflow-x:auto;padding:12px;white-space:pre}
+.answer pre code{background:none;padding:0;white-space:pre;overflow-wrap:normal;word-break:normal}
+.block{border:1px solid var(--rule);border-radius:8px}
+.block>div{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--panel);padding:2px 4px 2px 12px;border-radius:7px 7px 0 0;font-size:13px}
+#pause{color:var(--soft);font-weight:600;margin:0;display:flex;gap:10px;align-items:center}
+#pause::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--coral);animation:breathe 1.2s ease-in-out infinite alternate}
+@keyframes breathe{to{opacity:.25}}
+#tools{margin-bottom:24px;border-top:1px solid var(--rule)}
+.private{display:inline-flex;gap:10px;align-items:center;min-height:44px;cursor:pointer}
+.private input{width:22px;height:22px;min-height:0;accent-color:var(--btn)}
+code.address{display:block;flex:1 1 220px;font:15px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--panel);border-radius:6px;padding:10px 12px;user-select:all;word-break:break-all}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+<h1 id="pool-name">Your pool</h1>
+<p id="machine"></p>
+</header>
+<p class="trouble" id="away" role="status" hidden>Can't reach the pool app on this computer. Trying again…</p>
+<p class="trouble" id="problem" role="alert" hidden></p>
+<p class="sr" id="announce" aria-live="polite"></p>
+<div class="strip" id="strip" hidden>
+<span id="model"></span>
+<span id="role" aria-live="polite"></span>
+<button type="button" class="switch" id="share" role="switch" aria-checked="false"><i aria-hidden="true"></i><span>Share this machine</span></button>
+<span class="tag" id="warn" role="status" hidden></span>
+</div>
+<main id="app">
+<div aria-live="polite">
+<section class="pane" id="pane-pending" hidden>
+<h2>Waiting for the manager to accept this machine</h2>
+<p class="code" id="code"></p>
+<p>Tell the manager this code. They check that it matches the one on their screen, then accept.</p>
+<p class="soft" id="pending-offline" hidden>The manager is offline right now. This page keeps checking.</p>
+</section>
+<section class="pane" id="pane-refused" hidden>
+<h2>The manager didn't accept this machine</h2>
+<p>If that was a mistake, talk to them, then run the join command on this machine again.</p>
+</section>
+<section class="pane" id="pane-removed" hidden>
+<h2>This machine was removed from the pool</h2>
+<p>It no longer shares or chats. To come back, ask the manager, then run the join command again.</p>
+</section>
+<section class="pane" id="pane-offline" hidden>
+<h2>The manager is offline</h2>
+<p>Chats start again when the manager's computer is back. This page checks by itself, and what you wrote stays here.</p>
+</section>
+</div>
+<section id="chat" hidden>
+<div id="log" role="log" aria-label="Chat" aria-live="off">
+<p class="soft" id="empty">Ask anything. The reply comes from your team's own machines.</p>
+</div>
+<div role="status"><p id="pause" hidden></p></div>
+<form class="composer" id="composer">
+<p class="soft" id="no-model" hidden>The manager hasn't chosen a model yet. You can chat once they do.</p>
+<div class="row">
+<label class="sr" for="message">Your message</label>
+<textarea id="message" rows="2" placeholder="Write a message"></textarea>
+<button id="send">Send</button>
+<button type="button" id="stop" class="bad" hidden>Stop</button>
+</div>
+<div class="row" style="margin-top:8px">
+<button type="button" class="quiet" id="new">New chat</button>
+<label class="private"><input type="checkbox" id="private"> <span>Private chat</span></label>
+</div>
+<p class="soft" id="private-note" hidden>Only machines that the manager trusts will read and answer this. The owner of any machine that answers a chat could read it.</p>
+</form>
+<details id="tools">
+<summary>Use it in other tools</summary>
+<p>Apps and code editors on this computer that accept an "OpenAI compatible" address can use the pool. Give them this address:</p>
+<div class="row"><code class="address" id="address"></code><button type="button" id="copy-address">Copy address</button></div>
+<p class="soft">It works only on this computer. If the tool insists on a key, type any word. Model name: <span id="tool-model"></span></p>
+</details>
+</section>
+</main>
+<script nonce="__NONCE__">
+"use strict";
+const $ = id => document.getElementById(id);
+const renderers = [];
+function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs || {})) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+}
+
+let state = null, timer = 0, polling = false;
+async function poll() {
+  clearTimeout(timer);
+  if (polling) return;
+  polling = true;
+  try {
+    const answer = await fetch("/api/state", { signal: AbortSignal.timeout(5000) });
+    if (!answer.ok) throw new Error();
+    state = await answer.json();
+    $("away").hidden = true;
+    for (const draw of renderers) draw(state);
+  } catch (error) { $("away").hidden = false; }
+  polling = false;
+  timer = setTimeout(poll, 1000);
+}
+// Which page to show: a status page, or the chat once this machine is in and the manager is there.
+const viewOf = s => s.status !== "accepted" ? s.status : s.manager_online ? "chat" : "offline";
+renderers.push(s => {
+  setText($("pool-name"), s.pool);
+  document.title = s.pool + " — pool chat";
+  setText($("machine"), [s.name, s.summary].filter(Boolean).join(" · "));
+  const view = viewOf(s);
+  for (const name of ["pending", "refused", "removed", "offline"]) $("pane-" + name).hidden = name !== view;
+  setText($("code"), s.code || "");
+  $("pending-offline").hidden = s.manager_online;
+  $("chat").hidden = view !== "chat";
+  $("no-model").hidden = !!s.model;
+  $("send").disabled = !s.model;
+});
+function fail(message) {
+  setText($("problem"), message);
+  $("problem").hidden = false;
+  setTimeout(() => { $("problem").hidden = true; }, 8000);
+}
+const MODEL_WORDS = { downloading: "downloading", loading: "loading", ready: "ready", waiting: "waiting for machines", failed: "not working" };
+function roleWords(s) {
+  if (!s.sharing) return "Not sharing";
+  if (s.role === "lead") return "Sharing: leads line " + s.line;
+  if (s.role === "helper") return "Sharing in line " + s.line;
+  return "Sharing: ready as a spare";
+}
+renderers.push(s => {
+  $("strip").hidden = s.status !== "accepted";
+  setText($("model"), s.model ? s.model.name + " · " + (MODEL_WORDS[s.model.state] || s.model.state) : "No model chosen yet");
+  setText($("role"), roleWords(s));
+  $("share").setAttribute("aria-checked", s.sharing);
+  $("warn").hidden = !s.warn;
+  setText($("warn"), s.warn || "");
+});
+$("share").addEventListener("click", async () => {
+  $("share").disabled = true;
+  try {
+    const answer = await fetch("/api/share", { method: "POST", signal: AbortSignal.timeout(20000),
+      headers: { "Content-Type": "application/json", "X-Pool": "1" },
+      body: JSON.stringify({ on: !state.sharing }) });
+    if (!answer.ok) throw new Error((await answer.json().catch(() => ({}))).error);
+    await poll();
+  } catch (error) { fail(error.message || "That didn't work. Try again."); }
+  $("share").disabled = false;
+  $("share").focus();
+});
+async function copy(button, source) {
+  const label = button.dataset.label || (button.dataset.label = button.textContent);
+  try { await navigator.clipboard.writeText(source.textContent); button.textContent = "Copied"; }
+  catch (error) { getSelection().selectAllChildren(source); button.textContent = "Now press copy"; }
+  setTimeout(() => { button.textContent = label; }, 2000);
+}
+// A small, safe Markdown: it only ever builds elements and text nodes, never reads HTML.
+const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\s\n](?:[^*\n]*[^*\s\n])?)\*|!?\[([^\[\]\n]*)\]\(([^()\s]+)\)|(https?:\/\/[^\s<>()\[\]"'`]+)/g;
+function link(address, label) {
+  try {
+    if (!/^https?:\/\//i.test(address)) return null;
+    return el("a", { href: new URL(address).href, rel: "noopener noreferrer", target: "_blank" }, label);
+  } catch (error) { return null; }
+}
+function inline(node, text) {
+  let done = 0;
+  for (const match of text.matchAll(INLINE)) {
+    const [whole, code, bold, italic, label, target, bare] = match;
+    let piece = null, rest = "";
+    if (code != null) piece = el("code", {}, code);
+    else if (bold != null) inline(piece = el("strong"), bold);
+    else if (italic != null) inline(piece = el("em"), italic);
+    else if (target != null) piece = link(target, label || target);
+    else {
+      const address = bare.replace(/[.,;:!?*_]+$/, "");
+      rest = bare.slice(address.length);
+      piece = link(address, address);
+    }
+    node.append(text.slice(done, match.index), piece || whole, piece ? rest : "");
+    done = match.index + whole.length;
+  }
+  node.append(text.slice(done));
+  return node;
+}
+const FENCE = /^\s{0,3}(```+|~~~+)\s*([\w+#.-]*)/, HEADING = /^(#{1,6})\s+(.*)$/;
+const QUOTE = /^\s*>/, ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])\s+/;
+function codeBlock(language, code) {
+  const button = el("button", { type: "button", class: "quiet" }, "Copy");
+  const inside = el("code", {}, code);
+  button.addEventListener("click", () => copy(button, inside));
+  return el("div", { class: "block" }, el("div", {}, el("span", {}, language || "code"), button),
+    el("pre", { tabindex: "0" }, inside));
+}
+// Splits text into blocks. `src` says whether a block changed since the last piece of the stream.
+function blocks(text) {
+  const lines = text.split("\n"), out = [];
+  let i = 0;
+  const add = (from, make) => out.push({ src: lines.slice(from, i).join("\n"), make });
+  while (i < lines.length) {
+    const from = i, line = lines[i];
+    let match;
+    if ((match = FENCE.exec(line))) {
+      const [, fence, language] = match, body = [];
+      for (i++; i < lines.length && !lines[i].trim().startsWith(fence); i++) body.push(lines[i]);
+      i++;
+      add(from, () => codeBlock(language, body.join("\n")));
+    } else if ((match = HEADING.exec(line))) {
+      const level = Math.min(match[1].length + 2, 6), words = match[2];
+      i++;
+      add(from, () => inline(el("h" + level), words));
+    } else if (QUOTE.test(line)) {
+      while (i < lines.length && QUOTE.test(lines[i])) i++;
+      const words = lines.slice(from, i).map(l => l.replace(/^[\s>]+/, "")).join("\n");
+      add(from, () => inline(el("blockquote"), words));
+    } else if (ITEM.test(line)) {
+      const ordered = /^\s*\d/.test(line), items = [];
+      for (; i < lines.length; i++) {
+        if (ITEM.test(lines[i])) items.push(lines[i].replace(ITEM, ""));
+        else if (/^\s{2,}\S/.test(lines[i])) items[items.length - 1] += "\n" + lines[i].trim();
+        else break;
+      }
+      const start = ordered ? String(parseInt(line, 10)) : "1";
+      add(from, () => el(ordered ? "ol" : "ul", ordered ? { start } : {}, ...items.map(t => inline(el("li"), t))));
+    } else if (!line.trim()) {
+      i++;
+    } else {
+      for (i++; i < lines.length && lines[i].trim() && ![FENCE, HEADING, QUOTE, ITEM].some(r => r.test(lines[i])); i++);
+      const words = lines.slice(from, i).join("\n");
+      add(from, () => inline(el("p"), words));
+    }
+  }
+  return out;
+}
+// Only blocks that changed are rebuilt, so focus and selection in finished ones stay put.
+function renderMarkdown(target, text) {
+  const wanted = blocks(text);
+  wanted.forEach((block, i) => {
+    const old = target.children[i];
+    if (old && old.src === block.src) return;
+    const node = block.make();
+    node.src = block.src;
+    if (old) old.replaceWith(node); else target.append(node);
+  });
+  while (target.children.length > wanted.length) target.lastChild.remove();
+}
+
+// The chat lives only in this page: closing or reloading it forgets everything.
+let turns = [];
+let running = null;
+
+function atBottom() { return innerHeight + scrollY >= document.documentElement.scrollHeight - 160; }
+function follow(was) { if (was) scrollTo(0, document.documentElement.scrollHeight); }
+function addBubble(role) {
+  const node = el("article", { class: "msg " + role, "aria-label": role === "user" ? "You" : "Reply" });
+  $("empty").hidden = true;
+  $("log").append(node);
+  return node;
+}
+function note(reply, text) { reply.node.append(el("p", { class: "note" }, text)); }
+function showAnswer(reply) {
+  reply.think.hidden = !reply.thinking;
+  setText(reply.think.lastChild, reply.thinking);
+  renderMarkdown(reply.answer, reply.content);
+}
+// Calls back with each JSON piece of an SSE stream; returns true if the stream said it was done.
+async function readStream(body, onPiece) {
+  const reader = body.getReader(), decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return false;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const data = line.slice(5).trim();
+      if (data === "[DONE]") return true;
+      onPiece(JSON.parse(data));
+    }
+  }
+}
+async function ask(text) {
+  const question = { role: "user", content: text };
+  turns.push(question);
+  const was = atBottom();
+  addBubble("user").textContent = text;
+  const reply = { role: "assistant", content: "", thinking: "", node: addBubble("assistant"),
+    think: el("details", { class: "think" }, el("summary", {}, "Thinking"), el("div")),
+    answer: el("div", { class: "answer" }) };
+  reply.think.hidden = true;
+  reply.node.append(reply.think, reply.answer);
+  follow(true);
+  running = { abort: new AbortController(), reply };
+  busy(true);
+  watch(reply);
+  let frame = 0, failed = "", stopped = false;
+  const draw = () => { frame = 0; const was = atBottom(); showAnswer(reply); follow(was); };
+  try {
+    const answer = await fetch("/v1/chat/completions", { method: "POST", signal: running.abort.signal,
+      headers: { "Content-Type": "application/json", "X-Pool": "1" },
+      body: JSON.stringify({ model: state.model ? state.model.name : "pool", stream: true,
+        private: $("private").checked || undefined, messages: turns.map(t => ({ role: t.role, content: t.content })) }) });
+    if (!answer.ok) {
+      const error = (await answer.json().catch(() => ({}))).error;
+      throw new Error((error && (error.message || error)) || "The pool couldn't answer. Try again.");
+    }
+    const done = await readStream(answer.body, piece => {
+      if (piece.error) throw new Error(piece.error.message || piece.error);
+      const delta = (piece.choices && piece.choices[0] && piece.choices[0].delta) || {};
+      received(reply, delta);
+      if (!frame) frame = requestAnimationFrame(draw);
+    });
+    if (!done) failed = "The reply was cut off.";
+  } catch (error) {
+    if (error.name === "AbortError") stopped = true;
+    else {
+      failed = error instanceof TypeError || error instanceof SyntaxError ? "The reply was cut off." : error.message;
+    }
+  }
+  cancelAnimationFrame(frame);
+  finish(reply, question, failed, stopped);
+}
+// The stream goes quiet while a chat waits or moves to another line. Say so, calmly.
+let quiet = 0;
+function watch(reply) {
+  clearTimeout(quiet);
+  $("pause").hidden = true;
+  if (!reply) return;
+  quiet = setTimeout(() => {
+    const was = atBottom();
+    setText($("pause"), reply.content || reply.thinking ? "Moving your chat to another machine…" : "Waiting for a line…");
+    $("pause").hidden = false;
+    follow(was);
+  }, 2000);
+}
+function received(reply, delta) {
+  if (delta.content || delta.reasoning_content) watch(reply);
+  if (typeof delta.content === "string") reply.content += delta.content;
+  if (typeof delta.reasoning_content === "string") reply.thinking += delta.reasoning_content;
+}
+function finish(reply, question, failed, stopped) {
+  if (running && running.reply !== reply || !reply.node.isConnected) return; // a new chat was started
+  const was = atBottom();
+  showAnswer(reply);
+  if (failed) note(reply, failed);
+  if (stopped) reply.node.append(el("p", { class: "soft" }, "You stopped this reply."));
+  if (reply.content) turns.push({ role: "assistant", content: reply.content });
+  else {
+    // Nothing came back: leave the question out of the history and give it back to edit.
+    turns = turns.filter(t => t !== question);
+    if (!$("message").value) $("message").value = question.content;
+  }
+  running = null;
+  busy(false);
+  watch(null);
+  setText($("announce"), failed || (stopped ? "Reply stopped" : "Reply finished"));
+  follow(was);
+}
+function busy(on) {
+  const focused = document.activeElement === $("send") || document.activeElement === $("stop");
+  $("send").hidden = on;
+  $("stop").hidden = !on;
+  if (focused) $(on ? "stop" : "message").focus();
+}
+$("stop").addEventListener("click", () => { if (running) running.abort.abort(); });
+$("new").addEventListener("click", () => {
+  if (running) running.abort.abort();
+  turns = [];
+  running = null;
+  watch(null);
+  for (const node of $("log").querySelectorAll(".msg")) node.remove();
+  $("empty").hidden = false;
+  busy(false);
+  $("message").focus();
+});
+$("private").addEventListener("change", () => { $("private-note").hidden = !$("private").checked; });
+$("composer").addEventListener("submit", event => {
+  event.preventDefault();
+  const text = $("message").value.trim();
+  if (!text || running || !state.model) return;
+  $("message").value = "";
+  ask(text);
+});
+$("message").addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    $("composer").requestSubmit();
+  }
+});
+$("address").textContent = "http://127.0.0.1:" + (location.port || "7500") + "/v1";
+$("copy-address").addEventListener("click", () => copy($("copy-address"), $("address")));
+renderers.push(s => setText($("tool-model"), s.model ? s.model.name : "none yet"));
+// start
+poll();
+</script>
+</body>
+</html>

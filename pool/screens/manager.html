@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pool manager</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--ink:#10211d;--soft:#4b5f59;--rule:#c9d6d0;--green:#00463c;--lime:#e6f5c8;--coral:#ff6f59;--coral-ink:#2b0701;--panel:#f1f9e2;--bad:#b3321f;--btn:#00463c;--btn-ink:#e6f5c8}
+@media(prefers-color-scheme:dark){:root{--bg:#0c1a17;--ink:#e8f0ea;--soft:#a9bcb4;--rule:#2c443d;--panel:#12332b;--bad:#ffa595;--btn:#e6f5c8;--btn-ink:#00352d}}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-wrap:anywhere}
+h1,h2,h3{font-family:"Inter Tight",Inter,system-ui,sans-serif;line-height:1.12;margin:0;text-wrap:balance}
+h1{font-size:clamp(24px,4vw,32px)}h2{font-size:clamp(21px,2.6vw,26px);margin-bottom:12px}h3{font-size:18px}
+p{margin:0 0 10px;max-width:68ch}
+header{background:var(--green);color:var(--lime);padding:18px max(16px,calc(50vw - 570px))}
+header p{margin:4px 0 0;color:#d3e5c4}
+main{padding:0 max(16px,calc(50vw - 570px)) 48px}
+section{padding-top:28px}
+button,select,input{font:600 16px Inter,system-ui,sans-serif;min-height:44px;border-radius:6px;padding:8px 14px}
+button{background:var(--btn);color:var(--btn-ink);border:2px solid var(--btn);cursor:pointer;min-width:44px}
+button.quiet{background:transparent;color:var(--ink);border-color:var(--rule)}
+button.bad{background:var(--coral);border-color:var(--coral);color:var(--coral-ink)}
+button:disabled{opacity:.45;cursor:default}
+input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);font-weight:400;max-width:100%}
+:focus-visible{outline:3px solid var(--coral);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.soft{color:var(--soft);font-size:14px}
+.trouble{background:var(--coral);color:var(--coral-ink);padding:10px max(16px,calc(50vw - 570px));font-weight:600;margin:0;max-width:none}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.card{border:2px solid var(--rule);border-radius:10px;padding:16px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:14px}
+.card.waiting{border-color:var(--coral);background:var(--panel)}
+.code{font:700 clamp(44px,12vw,60px)/1.1 "Inter Tight",Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.04em;margin:6px 0;white-space:nowrap}
+.mapbox{background:var(--green);border-radius:10px;padding:10px}
+#map{display:block;width:100%;overflow:visible}
+#map text{fill:#e6f5c8;font:600 14px Inter,system-ui,sans-serif;pointer-events:none}
+#map .sub{font-weight:400;font-size:12px;fill:#c4dab5}
+#map .node{transition:transform .7s ease}
+#map .node rect{fill:#0a574b;stroke:#e6f5c8;stroke-width:1.5;transition:width .7s ease,fill .4s,stroke .4s}
+#map .node.lead rect{stroke-width:3}
+#map .hub{fill:#e6f5c8}#map .hub-text{fill:#00352d}
+#map .link{fill:none;stroke:#e6f5c8;stroke-width:4;transition:stroke .4s}
+#map .node.spare rect{fill:transparent;stroke:#8fb3a4;stroke-dasharray:6 4}
+#map .node.offline rect{fill:#ff6f59;stroke:#ff6f59;stroke-dasharray:none}
+#map .node.offline text{fill:#2b0701}
+#map .node.gone rect{fill:transparent;stroke:#ff6f59;stroke-dasharray:6 4}
+#map .node.gone text{fill:#ffa595}
+#map .link.loading,#map .link.draining{stroke-dasharray:8 8;animation:march 1s linear infinite}
+#map .link.failed{stroke:#ff6f59;stroke-dasharray:4 8}
+#map .track{fill:#00251f}#map .fill{fill:#e6f5c8;transition:width 1s linear}
+@keyframes march{to{stroke-dashoffset:-16}}
+#map .chat{transition:transform .9s ease}
+#map .chat circle{fill:#ff6f59;stroke:#fff;stroke-width:1.5}
+#map .chat.writing circle{animation:run 3s linear infinite}
+#map .chat.reading circle{animation:pulse 1s ease-in-out infinite alternate}
+#map .chat.waiting circle{fill:none;stroke:#ff6f59;stroke-width:2.5}
+@keyframes run{to{transform:translateX(var(--run))}}
+@keyframes pulse{to{opacity:.3}}
+#lines{margin-top:14px}
+.card ul,.card ol{margin:8px 0;padding-left:20px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:10px 0 0}
+dt{color:var(--soft);font-size:14px;align-self:baseline}dd{margin:0}
+.big{font:700 24px/1.2 "Inter Tight",Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.estimate{display:block}
+.tag{display:inline-block;border:2px solid var(--rule);border-radius:4px;padding:0 8px;font-size:13px;font-weight:600}
+.tag.warn{background:var(--coral);border-color:var(--coral);color:var(--coral-ink)}
+.tag.good{background:var(--btn);border-color:var(--btn);color:var(--btn-ink)}
+progress{width:100%;height:14px;accent-color:var(--btn)}
+.bad-text{color:var(--bad);font-weight:600}
+.confirm{display:flex;flex-wrap:wrap;gap:10px;align-items:center;border-left:4px solid var(--coral);padding-left:10px}
+.confirm>span{flex:1 1 220px}
+.field{display:grid;gap:4px;font-weight:600;font-size:14px}
+#repo{flex:1 1 260px}
+#suggested button{text-align:left;height:100%;width:100%;font-weight:400;background:transparent;color:var(--ink);border-color:var(--rule)}
+#suggested button b{display:block}
+#suggested button[aria-pressed=true]{border-color:var(--btn);background:var(--panel);box-shadow:inset 0 0 0 2px var(--btn)}
+table{border-collapse:collapse;width:100%;margin-top:12px}
+th,td{text-align:left;padding:10px 12px 10px 0;border-top:1px solid var(--rule);vertical-align:top}
+thead th{border:0;font-size:13px;color:var(--soft)}
+td label{display:flex;gap:10px;align-items:center;min-height:44px;font-weight:600;cursor:pointer}
+td input[type=radio]{min-height:0;width:22px;height:22px;flex:none;accent-color:var(--btn)}
+tr.chosen td{background:var(--panel)}
+@media(max-width:820px){thead{display:none}table,tbody,tr,td{display:block}tr{border-top:1px solid var(--rule);padding:8px 0}
+td{border:0;padding:2px 6px;display:grid;grid-template-columns:8.5em 1fr;gap:8px}td::before{content:attr(data-l);color:var(--soft);font-size:14px}
+td:first-child{display:block}td:first-child::before{content:none}}
+.card.machine{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.card.machine p{margin:0}
+.card.machine.away{border-color:var(--coral)}
+.trust{display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer}
+.trust input{width:22px;height:22px;min-height:0;accent-color:var(--btn)}
+code{display:block;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--panel);border-radius:6px;padding:10px 12px;flex:1 1 240px;user-select:all;word-break:break-all}
+#invite{margin-top:14px}
+#activity{list-style:none;padding:0;margin:0}
+#activity li{display:grid;grid-template-columns:5.5em 1fr;gap:10px;border-top:1px solid var(--rule);padding:8px 0}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+<h1 id="pool-name">Your pool</h1>
+<p>Pool manager</p>
+</header>
+<p class="trouble" id="away" role="status" hidden>Can't reach the manager app. Trying again…</p>
+<p class="trouble" id="problem" role="alert" hidden></p>
+<p class="sr" id="announce" aria-live="polite"></p>
+<main id="locked" hidden>
+<section>
+<h2>Open the address printed by the manager app</h2>
+<p>This screen only works from the full address shown when the manager app starts. Look in its window, then open that address here.</p>
+</section>
+</main>
+<main id="app" hidden>
+<section id="waiting" aria-labelledby="waiting-title" hidden>
+<h2 id="waiting-title">Waiting to join</h2>
+<div class="cards" id="waiting-list"></div>
+</section>
+<section aria-labelledby="map-title">
+<h2 id="map-title">Pool map</h2>
+<p class="soft" id="map-summary"></p>
+<div class="mapbox"><svg id="map" role="group" aria-label="Pool map" height="60">
+<rect class="hub" x="0" y="0" height="40" width="100%" rx="6"/><text class="hub-text" x="14" y="25" id="hub-text">Manager app</text>
+<g id="map-links"></g><g id="map-progress"></g><g id="map-labels"></g><g id="map-nodes"></g><g id="map-chats"></g>
+</svg></div>
+<div class="cards" id="lines"></div>
+<p class="soft" id="speed-note" hidden>Speed is in tokens a second (a token is about three quarters of a word). Estimates come from the machines' hardware.</p>
+</section>
+<section aria-labelledby="model-title">
+<h2 id="model-title">Model</h2>
+<div class="card" id="current">
+<h3 id="model-name">No model chosen yet</h3>
+<p class="soft" id="model-detail"></p>
+<p id="model-state">Pick one below.</p>
+<progress id="model-progress" max="1" aria-label="Model progress" hidden></progress>
+<p class="bad-text" id="model-error"></p>
+<div id="stop-box" hidden></div>
+</div>
+<h3 style="margin:22px 0 10px">Choose a model</h3>
+<div class="cards" id="suggested" role="group" aria-label="Suggested models"></div>
+<form id="find" style="margin-top:14px">
+<label class="field" for="repo">Or any model: a Hugging Face GGUF repo (owner/name), or the full path of a .gguf file on this computer</label>
+<div class="row"><input id="repo" autocomplete="off" spellcheck="false" placeholder="owner/name-GGUF"><button>Find</button></div>
+</form>
+<div class="row" style="margin-top:14px">
+<label class="field">Chat length<select id="ctx"><option value="8192">8k tokens</option><option value="16384">16k tokens</option><option value="32768" selected>32k tokens</option><option value="65536">64k tokens</option></select></label>
+<label class="field">Chats at once per line<select id="slots"><option>1</option><option selected>2</option><option>4</option></select></label>
+</div>
+<p id="files-note" aria-live="polite" style="margin-top:12px"></p>
+<table id="files-table" hidden><thead><tr><th>File</th><th>Quality</th><th>Size</th><th>GPU memory for one copy</th><th>Copies this pool holds</th><th>Speed (estimate)</th></tr></thead><tbody id="files"></tbody></table>
+<div class="row" id="choice" style="margin-top:12px" hidden><button type="button" id="use">Use this model</button><span id="choice-name"></span></div>
+<div class="confirm" id="replace" role="group" aria-label="Change the model" style="margin-top:12px" hidden>
+<span id="replace-text"></span>
+<button type="button" class="bad" id="replace-yes">Change model</button><button type="button" class="quiet" id="replace-no">Keep the current one</button>
+</div>
+</section>
+<section aria-labelledby="machines-title">
+<h2 id="machines-title">Machines</h2>
+<p class="soft" id="no-machines">No machines have joined yet.</p>
+<div class="cards" id="machines"></div>
+<div class="card" id="invite">
+<h3>Add a machine</h3>
+<p>On the new machine, run this command. Then accept it here.</p>
+<div class="row"><code id="command"></code><button type="button" data-copy="command">Copy command</button></div>
+<p style="margin-top:12px">Join link</p>
+<div class="row"><code id="join-link"></code><button type="button" data-copy="join-link">Copy link</button></div>
+</div>
+</section>
+<section aria-labelledby="activity-title">
+<h2 id="activity-title">Activity</h2>
+<p class="soft" id="no-activity">Nothing has happened yet.</p>
+<ul id="activity"></ul>
+</section>
+</main>
+<script nonce="__NONCE__">
+"use strict";
+const $ = id => document.getElementById(id);
+const renderers = [];
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs || {})) {
+    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+    else if (value !== false && value != null) node.setAttribute(name, value === true ? "" : value);
+  }
+  node.append(...children.filter(child => child != null));
+  return node;
+}
+function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
+// Keeps one child per item, so buttons and typed text survive a refresh.
+function keyed(parent, items, key, create, update) {
+  const old = new Map([...parent.children].map(node => [node.dataset.k, node]));
+  items.forEach((item, i) => {
+    const k = String(key(item));
+    let node = old.get(k);
+    if (!node) { node = create(item); node.dataset.k = k; }
+    old.delete(k);
+    update(node, item);
+    if (parent.children[i] !== node) parent.insertBefore(node, parent.children[i] || null);
+  });
+  old.forEach(node => node.remove());
+}
+
+class Locked extends Error {}
+async function api(path, body) {
+  const options = { signal: AbortSignal.timeout(20000) };
+  if (body !== undefined) {
+    options.method = "POST";
+    options.headers = { "Content-Type": "application/json", "X-Pool": "1" };
+    options.body = JSON.stringify(body);
+  }
+  const answer = await fetch(path, options);
+  if (answer.status === 401) { showLocked(); throw new Locked("Not signed in"); }
+  const data = await answer.json().catch(() => ({}));
+  if (!answer.ok) throw new Error(data.error || "That didn't work. Try again.");
+  return data;
+}
+function showLocked() { $("app").hidden = true; $("locked").hidden = false; $("away").hidden = true; }
+
+let state = null, timer = 0, polling = false;
+function render() { for (const draw of renderers) draw(state); }
+async function poll() {
+  clearTimeout(timer);
+  if (polling) return;
+  polling = true;
+  try {
+    state = await api("/api/state");
+    $("locked").hidden = true; $("app").hidden = false; $("away").hidden = true;
+    render();
+  } catch (error) {
+    if (!(error instanceof Locked)) $("away").hidden = false;
+  }
+  polling = false;
+  timer = setTimeout(poll, 1000);
+}
+async function login() {
+  const token = location.hash.slice(1);
+  if (token) {
+    try { await api("/api/login", { token }); } catch (error) { /* the next poll says what is wrong */ }
+    history.replaceState(null, "", location.pathname);
+  }
+  poll();
+}
+renderers.push(s => {
+  setText($("pool-name"), s.pool.name);
+  document.title = s.pool.name + " — pool manager";
+});
+function fail(error) {
+  if (error instanceof Locked) return;
+  setText($("problem"), error.message);
+  $("problem").hidden = false;
+  setTimeout(() => { $("problem").hidden = true; }, 8000);
+}
+// Send one change, then show the result straight away. Buttons stay off until then.
+async function send(path, body, buttons = []) {
+  buttons.forEach(button => { button.disabled = true; });
+  $("problem").hidden = true;
+  try { await api(path, body); await poll(); return true; }
+  catch (error) { fail(error); return false; }
+  finally { buttons.forEach(button => { button.disabled = false; }); }
+}
+function waitingCard(machine) {
+  const answer = path => () => send(path, { id: machine.id }, [accept, refuse]);
+  const accept = el("button", { type: "button", onclick: answer("/api/accept") }, "Accept");
+  const refuse = el("button", { type: "button", class: "quiet", onclick: answer("/api/refuse") }, "Refuse");
+  return el("article", { class: "card waiting" },
+    el("h3", { class: "name" }),
+    el("p", { class: "soft what" }),
+    el("p", { class: "code" }),
+    el("p", {}, "Check that this code matches the one on their screen."),
+    el("div", { class: "row" }, accept, refuse));
+}
+renderers.push(s => {
+  $("waiting").hidden = !s.pending.length;
+  keyed($("waiting-list"), s.pending, m => m.id, waitingCard, (card, m) => {
+    setText(card.querySelector(".name"), m.name);
+    setText(card.querySelector(".what"), [m.summary, m.os].filter(Boolean).join(" · "));
+    setText(card.querySelector(".code"), m.code);
+  });
+});
+function svg(tag, attrs, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attrs || {})) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+}
+function set(node, attrs) {
+  for (const [name, value] of Object.entries(attrs)) {
+    if (node.getAttribute(name) !== String(value)) node.setAttribute(name, value);
+  }
+}
+const clip = (text, width, letter = 8) => {
+  const room = Math.floor(width / letter);
+  return text.length <= room ? text : room < 2 ? "" : text.slice(0, room - 1) + "…";
+};
+const count = (n, word) => n + " " + word + (n === 1 ? "" : "s");
+const LINE_WORDS = { ready: "serving", loading: "loading", draining: "finishing, then closing", failed: "stopped" };
+const lineWords = line => LINE_WORDS[line.state] +
+  (line.state === "loading" ? " " + Math.round(line.progress * 100) + "%" : "");
+function share(line, stage) {
+  const all = line.stages.reduce((sum, s) => sum + s.layers, 0);
+  return all ? stage.layers / all : 0;
+}
+
+// Where everything goes, in screen pixels.
+function layout(s, width) {
+  const lines = [], nodes = [], labels = [];
+  const members = new Map(s.members.map(m => [m.id, m]));
+  let y = 52;
+  for (const line of s.lines) {
+    labels.push({ key: "line" + line.id, x: 28, y: y + 16, text: "Line " + line.id + " · " + lineWords(line) });
+    const top = y + 30, gap = 14, room = width - 28 - gap * (line.stages.length - 1);
+    let x = 28;
+    for (const stage of line.stages) {
+      const part = share(line, stage), w = Math.max(room * part, 4), m = members.get(stage.member);
+      const percent = Math.round(part * 100) + "%";
+      nodes.push({ id: stage.member, x, y: top, w, name: stage.name, kind: stage.role,
+        sub: stage.role === "lead" && w > 76 ? percent + " · leads" : percent,
+        title: stage.name + ": " + percent + " of the model" + (stage.role === "lead" ? ", leads the line" : ""),
+        offline: !!m && !m.online });
+      x += w + gap;
+    }
+    lines.push({ id: line.id, state: line.state, progress: line.progress, mid: top + 26, top, end: x - gap });
+    y = top + (line.state === "loading" ? 76 : 68);
+  }
+  // Machines that are in no line: ready ones first, then the ones that went away.
+  const used = new Set(nodes.map(n => n.id));
+  const idle = s.members.filter(m => !used.has(m.id));
+  const columns = Math.max(1, Math.floor((width - 20) / 150));
+  const chip = (width - 28 - 8 * (columns - 1)) / columns;
+  for (const [key, title, machines] of [["spare", "Spare machines", idle.filter(m => m.online)],
+                                        ["gone", "Offline", idle.filter(m => !m.online)]]) {
+    if (!machines.length) continue;
+    labels.push({ key, x: 28, y: y + 16, text: title });
+    machines.forEach((m, i) => {
+      const w = Math.min(chip, 220), sub = key === "gone" ? "offline" : m.summary || "ready";
+      nodes.push({ id: m.id, x: 28 + (i % columns) * (w + 8), y: y + 26 + Math.floor(i / columns) * 60, w,
+        name: m.name, sub, kind: key, title: m.name + ": " + (key === "gone" ? "offline" : "spare") });
+    });
+    y += 30 + Math.ceil(machines.length / columns) * 60;
+  }
+  if (!s.members.length) {
+    labels.push({ key: "empty", x: 14, y: y + 14, text: clip("No machines yet. Share the join link.", width - 20, 7.4) });
+    y += 24;
+  }
+  return { lines, nodes, labels, height: y };
+}
+function drawNode() {
+  return svg("g", { class: "node" }, svg("title"), svg("rect", { height: 52, rx: 8 }),
+    svg("text", { class: "label", x: 8, y: 22 }), svg("text", { class: "sub", x: 8, y: 41 }));
+}
+function updateNode(g, n) {
+  g.style.transform = "translate(" + n.x + "px," + n.y + "px)";
+  set(g, { "data-member": n.id });
+  g.setAttribute("class", "node " + n.kind + (n.offline ? " offline" : ""));
+  const rect = g.querySelector("rect");
+  set(rect, { width: n.w });
+  rect.style.width = n.w + "px";
+  setText(g.querySelector("title"), n.title + (n.offline ? " (offline)" : ""));
+  setText(g.querySelector(".label"), clip(n.name, n.w - 14));
+  setText(g.querySelector(".sub"), n.w >= 36 ? clip(n.sub, n.w - 10, 6.6) : "");
+}
+const CHAT_WORDS = { waiting: "waiting for a line", reading: "reading the question", writing: "writing" };
+// The API names a chat's owner only, so a second chat from the same machine gets a number.
+function keyedChats(chats) {
+  const seen = {};
+  return chats.map(chat => {
+    seen[chat.member] = (seen[chat.member] || 0) + 1;
+    return { ...chat, key: chat.member + "#" + seen[chat.member] };
+  });
+}
+// A dot per chat: it runs along the line that writes it, or waits beside the manager.
+function drawChats(s, plan, width) {
+  const lines = new Map(plan.lines.map(l => [l.id, l]));
+  let waiting = 0, slot = 0;
+  keyed($("map-chats"), keyedChats(s.chats), c => c.key,
+    () => svg("g", { class: "chat" }, svg("title"), svg("circle", { r: 6 })),
+    (g, c) => {
+      const line = c.state === "waiting" ? null : lines.get(c.line);
+      g.setAttribute("class", "chat " + (line ? c.state : "waiting"));
+      g.style.transform = line ? "translate(34px," + (line.top - 7) + "px)"
+        : "translate(" + (width - 16 - 16 * waiting++) + "px,20px)";
+      const dot = g.lastChild;
+      dot.style.setProperty("--run", Math.max(line ? line.end - 40 : 0, 0) + "px");
+      if (!dot.style.animationDelay) dot.style.animationDelay = -(slot % 5) * 0.6 + "s";
+      slot++;
+      setText(g.firstChild, c.member + ": " + CHAT_WORDS[line ? c.state : "waiting"]);
+    });
+  setText($("hub-text"), clip(waiting ? "Manager app · " + count(waiting, "chat") + " waiting" : "Manager app",
+    width - 40 - 16 * waiting, 8));
+}
+function drawMap(s) {
+  const map = $("map"), width = map.clientWidth;
+  if (!width) return;
+  const plan = layout(s, width);
+  map.setAttribute("height", plan.height);
+  keyed($("map-links"), plan.lines, l => l.id, () => svg("path", { class: "link" }), (path, l) => {
+    path.setAttribute("class", "link " + l.state);
+    set(path, { d: "M10 40V" + l.mid + "H" + l.end });
+  });
+  keyed($("map-progress"), plan.lines.filter(l => l.state === "loading"), l => l.id,
+    () => svg("g", {}, svg("rect", { class: "track", height: 6, rx: 3 }), svg("rect", { class: "fill", height: 6, rx: 3 })),
+    (bar, l) => {
+      set(bar.firstChild, { x: 28, y: l.top + 58, width: width - 30 });
+      set(bar.lastChild, { x: 28, y: l.top + 58 });
+      bar.lastChild.style.width = (width - 30) * l.progress + "px";
+    });
+  keyed($("map-labels"), plan.labels, l => l.key, () => svg("text"), (text, l) => {
+    set(text, { x: l.x, y: l.y });
+    setText(text, l.text);
+  });
+  keyed($("map-nodes"), plan.nodes, n => n.id, drawNode, updateNode);
+  drawChats(s, plan, width);
+  const chats = s.chats.length;
+  const summary = [count(s.lines.length, "line"), count(s.members.filter(m => m.online).length, "machine") + " online", count(chats, "chat")];
+  setText($("map-summary"), summary.join(" · "));
+  map.setAttribute("aria-label", "Pool map: " + summary.join(", "));
+}
+renderers.push(drawMap);
+const perSecond = ms => ms ? String(Math.round(1000 / ms)) : null;
+function lineCard() {
+  return el("article", { class: "card" }, el("h3"), el("ul", { class: "stages" }),
+    el("dl", {},
+      el("dt", {}, "Speed"), el("dd", {}, el("span", { class: "big measured" }), el("span", { class: "soft estimate" })),
+      el("dt", {}, "First word"), el("dd", {}, el("span", { class: "first" }))),
+    el("ul", { class: "talking" }));
+}
+function updateLineCard(card, line, chats) {
+  setText(card.querySelector("h3"), "Line " + line.id + " · " + lineWords(line));
+  keyed(card.querySelector(".stages"), line.stages, g => g.member, () => el("li"), (li, g) =>
+    setText(li, g.name + ": " + Math.round(share(line, g) * 100) + "% of the model" + (g.role === "lead" ? ", leads" : "")));
+  const measured = perSecond(line.ms_measured), estimate = perSecond(line.ms_estimate);
+  setText(card.querySelector(".measured"), measured ? measured + " tokens a second" : "Not measured yet");
+  setText(card.querySelector(".estimate"), estimate ? (measured ? " measured, " : " · ") + estimate + " estimated" : "");
+  setText(card.querySelector(".first"), line.first_word_ms == null ? "Not measured yet"
+    : (line.first_word_ms / 1000).toFixed(1) + " seconds measured");
+  keyed(card.querySelector(".talking"), chats.filter(c => c.line === line.id && c.state !== "waiting"), c => c.key,
+    () => el("li"), (li, c) => setText(li, c.member + " is " +
+      (c.state === "reading" ? "asking: the line is reading" : "getting a reply: " + c.tokens + " tokens") +
+      (c.moves ? " (moved " + count(c.moves, "time") + ")" : "")));
+}
+renderers.push(s => {
+  const chats = keyedChats(s.chats);
+  keyed($("lines"), s.lines, l => l.id, lineCard, (card, l) => updateLineCard(card, l, chats));
+  $("speed-note").hidden = !s.lines.length;
+});
+new ResizeObserver(() => { if (state) drawMap(state); }).observe($("map"));
+// A button that asks "are you sure" in the page before doing anything.
+function confirmed(label, question, yes, action) {
+  const start = el("button", { type: "button", class: "quiet" }, label);
+  const sure = el("button", { type: "button", class: "bad" }, yes);
+  const no = el("button", { type: "button", class: "quiet" }, "Cancel");
+  const ask = el("div", { class: "confirm", role: "group", "aria-label": question }, el("span", {}, question), sure, no);
+  const box = el("div", {}, start, ask);
+  const close = () => { ask.hidden = true; start.hidden = false; start.focus(); };
+  ask.hidden = true;
+  start.addEventListener("click", () => { start.hidden = true; ask.hidden = false; no.focus(); });
+  no.addEventListener("click", close);
+  ask.addEventListener("keydown", event => { if (event.key === "Escape") close(); });
+  sure.addEventListener("click", async () => { if (await action([sure, no])) close(); });
+  return box;
+}
+const MODEL_WORDS = { downloading: "Downloading", loading: "Loading onto the machines", ready: "Ready. Members can chat.",
+  waiting: "Waiting for enough machines. Accept more, or pick a smaller file.", failed: "The model could not start." };
+$("stop-box").append(confirmed("Stop the model", "Stop the model? Chats stop until you start one again.",
+  "Stop it", buttons => send("/api/stop", {}, buttons)));
+renderers.push(s => {
+  const model = s.model, busy = model && (model.state === "downloading" || model.state === "loading");
+  setText($("model-name"), model ? model.name : "No model chosen yet");
+  setText($("model-detail"), model ? [model.quant, model.file, model.size_gb && model.size_gb + " GB"].filter(Boolean).join(" · ") : "");
+  setText($("model-state"), !model ? "Pick one below."
+    : MODEL_WORDS[model.state] + (busy ? ": " + Math.round(model.progress * 100) + "%" : ""));
+  $("model-progress").hidden = !busy;
+  if (busy) $("model-progress").value = model.progress;
+  setText($("model-error"), (model && model.error) || "");
+  $("stop-box").hidden = !model;
+});
+const picker = { repo: "", path: null, local: false, asked: 0 };
+let suggestions = false;
+renderers.push(async () => {
+  if (suggestions) return;
+  suggestions = true;
+  try {
+    const list = await api("/api/suggested");
+    keyed($("suggested"), list, m => m.repo, m => el("button", { type: "button", "aria-pressed": "false",
+      onclick: () => { $("repo").value = m.repo; showFiles(m.repo); } },
+      el("b", {}, m.name), el("span", { class: "soft" }, m.note)), () => {});
+  } catch (error) { suggestions = false; }
+});
+function fileRow(file) {
+  const radio = el("input", { type: "radio", name: "file", value: file.path, disabled: !file.copies });
+  radio.checked = picker.path === file.path;
+  radio.addEventListener("change", () => choose(file.path));
+  const cell = (label, ...content) => el("td", { "data-l": label }, ...content);
+  return el("tr", {},
+    cell("File", el("label", {}, radio, el("span", {}, file.quant)),
+      el("div", { class: "row" },
+        file.recommended ? el("span", { class: "tag good" }, "Recommended") : null,
+        file.fastest ? el("span", { class: "tag" }, "Fastest") : null),
+      el("div", { class: "soft" }, file.path),
+      file.warning ? el("div", { class: "bad-text" }, file.warning) : null,
+      file.machines && file.machines.length ? el("div", { class: "soft" }, "Would run on " + file.machines.join(", ")) : null),
+    cell("Quality", file.quality),
+    cell("Size", file.size_gb + " GB"),
+    cell("GPU memory", file.need_gb + " GB"),
+    cell("Copies", file.copies ? String(file.copies) : "Doesn't fit"),
+    cell("Speed", file.tokens_per_s ? "about " + Math.round(file.tokens_per_s) + " tokens a second" : "—"));
+}
+function choose(path) {
+  picker.path = path;
+  for (const radio of $("files").querySelectorAll("input")) {
+    radio.checked = radio.value === path;
+    radio.closest("tr").classList.toggle("chosen", radio.checked);
+  }
+  offer(path, path);
+}
+// Shows the one button that starts whatever is picked: a file of a repo, or a file on this computer.
+function offer(name, path) {
+  picker.path = path;
+  $("choice").hidden = !path;
+  $("replace").hidden = true;
+  setText($("choice-name"), name || "");
+}
+async function useModel() {
+  const settings = { ctx: Number($("ctx").value), slots: Number($("slots").value) };
+  const what = picker.local ? { local: picker.path } : { repo: picker.repo, path: picker.path };
+  const buttons = [$("use"), $("replace-yes"), $("replace-no")];
+  if (await send("/api/model", { ...what, ...settings }, buttons)) {
+    $("replace").hidden = true;
+    $("current").scrollIntoView({ block: "nearest" });
+  }
+}
+$("use").addEventListener("click", () => {
+  const running = state && state.model && state.model.state !== "failed";
+  if (!running) return useModel();
+  setText($("replace-text"), "The pool is running " + state.model.name +
+    ". Changing it stops chats until the new model has loaded.");
+  $("replace").hidden = false;
+  $("replace-no").focus();
+});
+$("replace-yes").addEventListener("click", useModel);
+$("replace-no").addEventListener("click", () => { $("replace").hidden = true; $("use").focus(); });
+async function showFiles(repo) {
+  const asked = ++picker.asked;
+  if (repo !== picker.repo) picker.path = null;
+  picker.repo = repo;
+  for (const button of $("suggested").children) button.setAttribute("aria-pressed", button.dataset.k === repo);
+  picker.local = false;
+  $("files-table").hidden = true;
+  offer("", picker.path);
+  $("choice").hidden = true;
+  setText($("files-note"), "Reading the model's files…");
+  try {
+    const found = await api("/api/files?repo=" + encodeURIComponent(repo) + "&ctx=" + $("ctx").value);
+    if (asked !== picker.asked) return;
+    $("files").replaceChildren(...found.files.map(fileRow));
+    const usable = found.files.filter(f => f.copies);
+    const best = usable.find(f => f.path === picker.path) || usable.find(f => f.recommended);
+    choose(best ? best.path : null);
+    $("files-table").hidden = !found.files.length;
+    setText($("files-note"), !found.files.length ? "No usable GGUF files in " + repo + "."
+      : usable.length ? "Files of " + repo : "None of these files fits this pool. Try a smaller model or a shorter chat length.");
+  } catch (error) {
+    if (asked === picker.asked && !(error instanceof Locked)) setText($("files-note"), error.message);
+  }
+}
+function useFile(path) {
+  picker.asked++;
+  picker.repo = "";
+  picker.local = true;
+  for (const button of $("suggested").children) button.setAttribute("aria-pressed", "false");
+  $("files-table").hidden = true;
+  setText($("files-note"), "A file on this computer. It is checked when you start it.");
+  offer(path, path);
+}
+$("find").addEventListener("submit", event => {
+  event.preventDefault();
+  const typed = $("repo").value.trim().replace(/^https:\/\/huggingface\.co\//, "").replace(/\/$/, "");
+  if (!typed) return;
+  if (/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(typed)) return useFile(typed);
+  if (/\.gguf$/i.test(typed)) return setText($("files-note"), "Give the full path of the file, starting from the top folder or drive.");
+  showFiles(typed);
+});
+$("ctx").addEventListener("change", () => { if (picker.repo) showFiles(picker.repo); });
+const LINKS = { wired: "Cable", wifi: "Wi-Fi" };
+function roleWords(m) {
+  if (!m.online) return "Offline";
+  if (m.role === "lead") return "Leads line " + m.line;
+  if (m.role === "helper") return "Sharing in line " + m.line;
+  return "Spare";
+}
+function machineCard(machine) {
+  const trust = el("input", { type: "checkbox" });
+  trust.addEventListener("change", async () => {
+    if (!await send("/api/trust", { id: machine.id, trusted: trust.checked }, [trust])) trust.checked = !trust.checked;
+  });
+  const remove = confirmed("Remove", "Remove " + machine.name + "? It will have to ask to join again.",
+    "Remove it", buttons => send("/api/remove", { id: machine.id }, buttons));
+  return el("article", { class: "card machine" },
+    el("h3", { class: "name" }),
+    el("p", { class: "role" }),
+    el("p", { class: "soft what" }),
+    el("p", { class: "soft memory" }),
+    el("span", { class: "tag warn" }),
+    el("label", { class: "trust" }, trust, el("span", {}, "Trusted machine")),
+    remove);
+}
+renderers.push(s => {
+  $("no-machines").hidden = !!s.members.length;
+  keyed($("machines"), s.members, m => m.id, machineCard, (card, m) => {
+    card.classList.toggle("away", !m.online);
+    setText(card.querySelector(".name"), m.name);
+    setText(card.querySelector(".role"), roleWords(m));
+    setText(card.querySelector(".what"), [m.summary, m.os, LINKS[m.link]].filter(Boolean).join(" · "));
+    setText(card.querySelector(".memory"), m.total_gb ? "GPU memory: " + m.free_gb + " GB free of " + m.total_gb + " GB" : "");
+    const warn = card.querySelector(".warn");
+    warn.hidden = !m.warn;
+    setText(warn, m.warn || "");
+    const trust = card.querySelector("input[type=checkbox]");
+    if (!trust.disabled) trust.checked = m.trusted;
+  });
+});
+for (const button of document.querySelectorAll("[data-copy]")) {
+  const label = button.textContent, source = $(button.dataset.copy);
+  button.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(source.textContent); button.textContent = "Copied"; }
+    catch (error) { getSelection().selectAllChildren(source); button.textContent = "Now press copy"; }
+    setTimeout(() => { button.textContent = label; }, 2000);
+  });
+}
+renderers.push(s => {
+  setText($("join-link"), s.pool.link);
+  setText($("command"), "python -m pool join " + s.pool.link);
+});
+renderers.push(s => {
+  $("no-activity").hidden = !!s.events.length;
+  keyed($("activity"), s.events.slice(0, 30), e => e.t + " " + e.text,
+    () => el("li", {}, el("time", { class: "soft" }), el("span")),
+    (li, e) => {
+      const when = new Date(e.t * 1000);
+      setText(li.firstChild, when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+      li.firstChild.title = when.toLocaleString();
+      setText(li.lastChild, e.text);
+    });
+});
+// Screen readers hear what changed, not the whole page each second.
+let before = null;
+renderers.push(s => {
+  const now = new Map();
+  for (const m of s.pending) now.set("p" + m.id, m.name + " is waiting to join. Code " + m.code);
+  for (const m of s.members) now.set("m" + m.id, m.name + (m.online ? " is online" : " went offline"));
+  for (const l of s.lines) now.set("l" + l.id, "Line " + l.id + " is " + LINE_WORDS[l.state]);
+  if (s.model) now.set("model", "Model: " + MODEL_WORDS[s.model.state]);
+  if (before) {
+    const news = [...now].filter(([key, text]) => before.get(key) !== text).map(entry => entry[1]);
+    if (news.length) setText($("announce"), news.join(". "));
+  }
+  before = now;
+});
+// start
+addEventListener("hashchange", login);
+login();
+</script>
+</body>
+</html>
