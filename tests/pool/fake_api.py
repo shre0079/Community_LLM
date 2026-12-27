@@ -213,6 +213,12 @@ class Member(Fake):
         super().__init__("member")
         self.state = member_state()
 
+    async def act(self, request: web.Request, path: str, body: dict) -> web.StreamResponse:
+        if path == "/api/share":
+            self.state.update(sharing=body["on"], role="spare" if body["on"] else None, line=None)
+            return web.json_response({})
+        return await super().act(request, path, body)
+
 
 if __name__ == "__main__":
     which = sys.argv[1] if len(sys.argv) > 1 else "manager"

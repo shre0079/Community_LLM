@@ -459,3 +459,20 @@ def test_member_gets_clear_pages_for_refused_removed_and_offline(page, pool_memb
     expect(page.get_by_role("heading", name="The manager is offline")).to_be_visible()
     pool_member.state["manager_online"] = True
     expect(page.locator("#pane-offline")).to_be_hidden()
+
+
+def test_member_status_strip_and_sharing_switch(page, pool_member):
+    pool_member.state["warn"] = "On battery"
+    open_member(page, pool_member)
+    strip = page.locator("#strip")
+    for text in ("Qwen3.6 35B-A3B · ready", "Sharing: leads line 1", "On battery"):
+        expect(strip).to_contain_text(text)
+    switch = page.get_by_role("switch", name="Share this machine")
+    expect(switch).to_have_attribute("aria-checked", "true")
+    switch.click()
+    expect(switch).to_have_attribute("aria-checked", "false")
+    expect(strip).to_contain_text("Not sharing")
+    switch.press("Enter")
+    expect(strip).to_contain_text("ready as a spare")
+    assert pool_member.called("/api/share") == [{"on": False}, {"on": True}]
+    assert pool_member.posts[0][2]["X-Pool"] == "1"

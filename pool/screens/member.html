@@ -31,6 +31,12 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .pane{padding-top:32px}
 .code{font:700 clamp(52px,17vw,96px)/1.1 "Inter Tight",Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.04em;margin:18px 0;white-space:nowrap}
+.strip{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;padding:10px max(16px,calc(50vw - 410px));border-bottom:1px solid var(--rule);font-size:14px}
+.switch{display:inline-flex;gap:10px;align-items:center;background:transparent;color:var(--ink);border-color:var(--rule);font-size:14px}
+.switch i{width:36px;height:20px;border-radius:20px;background:var(--soft);position:relative;flex:none}
+.switch i::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--bg);transition:transform .2s}
+.switch[aria-checked=true] i{background:var(--btn)}.switch[aria-checked=true] i::after{transform:translateX(16px)}
+.tag{background:var(--coral);color:var(--coral-ink);border-radius:4px;padding:2px 8px;font-weight:600}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -42,6 +48,12 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 <p class="trouble" id="away" role="status" hidden>Can't reach the pool app on this computer. Trying again…</p>
 <p class="trouble" id="problem" role="alert" hidden></p>
 <p class="sr" id="announce" aria-live="polite"></p>
+<div class="strip" id="strip" hidden>
+<span id="model"></span>
+<span id="role" aria-live="polite"></span>
+<button type="button" class="switch" id="share" role="switch" aria-checked="false"><i aria-hidden="true"></i><span>Share this machine</span></button>
+<span class="tag" id="warn" role="status" hidden></span>
+</div>
 <main id="app">
 <div aria-live="polite">
 <section class="pane" id="pane-pending" hidden>
@@ -101,6 +113,38 @@ renderers.push(s => {
   for (const name of ["pending", "refused", "removed", "offline"]) $("pane-" + name).hidden = name !== view;
   setText($("code"), s.code || "");
   $("pending-offline").hidden = s.manager_online;
+});
+function fail(message) {
+  setText($("problem"), message);
+  $("problem").hidden = false;
+  setTimeout(() => { $("problem").hidden = true; }, 8000);
+}
+const MODEL_WORDS = { downloading: "downloading", loading: "loading", ready: "ready", waiting: "waiting for machines", failed: "not working" };
+function roleWords(s) {
+  if (!s.sharing) return "Not sharing";
+  if (s.role === "lead") return "Sharing: leads line " + s.line;
+  if (s.role === "helper") return "Sharing in line " + s.line;
+  return "Sharing: ready as a spare";
+}
+renderers.push(s => {
+  $("strip").hidden = s.status !== "accepted";
+  setText($("model"), s.model ? s.model.name + " · " + (MODEL_WORDS[s.model.state] || s.model.state) : "No model chosen yet");
+  setText($("role"), roleWords(s));
+  $("share").setAttribute("aria-checked", s.sharing);
+  $("warn").hidden = !s.warn;
+  setText($("warn"), s.warn || "");
+});
+$("share").addEventListener("click", async () => {
+  $("share").disabled = true;
+  try {
+    const answer = await fetch("/api/share", { method: "POST", signal: AbortSignal.timeout(20000),
+      headers: { "Content-Type": "application/json", "X-Pool": "1" },
+      body: JSON.stringify({ on: !state.sharing }) });
+    if (!answer.ok) throw new Error((await answer.json().catch(() => ({}))).error);
+    await poll();
+  } catch (error) { fail(error.message || "That didn't work. Try again."); }
+  $("share").disabled = false;
+  $("share").focus();
 });
 // start
 poll();
