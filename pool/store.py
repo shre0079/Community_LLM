@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import sqlite3
+import struct
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ CREATE TABLE IF NOT EXISTS members (
     added REAL, last_seen REAL, hardware TEXT, trusted INTEGER);
 CREATE TABLE IF NOT EXISTS events (n INTEGER PRIMARY KEY AUTOINCREMENT, t REAL, kind TEXT, text TEXT, member TEXT);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, member_id TEXT, updated REAL, prompt BLOB, finished TEXT);
+CREATE TABLE IF NOT EXISTS pieces (chat_id TEXT, n INTEGER, data BLOB, PRIMARY KEY (chat_id, n)) WITHOUT ROWID;
 """
 
 
@@ -34,6 +37,30 @@ class Member:
     last_seen: float | None
     hardware: dict
     trusted: bool
+
+
+@dataclass
+class ChatRecord:
+    id: str
+    member_id: str
+    prompt: list[int]
+    pieces: list[tuple[list[int], str]]
+    finished: str | None
+
+
+def _pack(tokens: list[int], text: str = "") -> bytes:
+    return struct.pack(f"<{len(tokens) + 1}I", len(tokens), *tokens) + text.encode("utf-8", "surrogatepass")
+
+
+def _unpack(data: bytes) -> tuple[list[int], str]:
+    (count,) = struct.unpack_from("<I", data)
+    tokens = list(struct.unpack_from(f"<{count}I", data, 4))
+    return tokens, data[4 + 4 * count:].decode("utf-8", "surrogatepass")
+
+
+def _belongs_to(chat_id: str, n: int) -> bytes:
+    """What a blob is: piece n of a chat, or its prompt when n is -1."""
+    return f"{n} {chat_id}".encode()
 
 
 def _member(row: tuple) -> Member:
@@ -141,3 +168,42 @@ class Store:
 
     def put(self, key: str, value) -> None:
         self._db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
+
+    def chat_start(self, chat_id: str, member_id: str, prompt: list[int]) -> None:
+        sealed = self._vault.seal(_pack(prompt), _belongs_to(chat_id, -1))
+        try:
+            self._db.execute(
+                "INSERT INTO chats VALUES (?,?,?,?,NULL)", (chat_id, member_id, self._clock(), sealed)
+            )
+        except sqlite3.IntegrityError as e:
+            raise ValueError(f"chat {chat_id} already exists") from e
+
+    def chat_append(self, chat_id: str, tokens: list[int], text: str) -> None:
+        """Saves the next piece of a reply. An empty token list means only the text is known."""
+        with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            self._chat_change(chat_id, "updated=?", self._clock())
+            (n,) = self._db.execute("SELECT IFNULL(MAX(n)+1, 0) FROM pieces WHERE chat_id=?", (chat_id,)).fetchone()
+            sealed = self._vault.seal(_pack(tokens, text), _belongs_to(chat_id, n))
+            self._db.execute("INSERT INTO pieces VALUES (?,?,?)", (chat_id, n, sealed))
+
+    def chat_finish(self, chat_id: str, reason: str) -> None:
+        self._chat_change(chat_id, "finished=?, updated=?", reason, self._clock())
+
+    def _chat_change(self, chat_id: str, assignments: str, *values) -> None:
+        if not self._db.execute(f"UPDATE chats SET {assignments} WHERE id=?", (*values, chat_id)).rowcount:
+            raise KeyError(chat_id)
+
+    def _opened(self, blob: bytes, chat_id: str, n: int) -> tuple[list[int], str]:
+        return _unpack(self._vault.open(blob, _belongs_to(chat_id, n)))
+
+    def chat(self, chat_id: str) -> ChatRecord | None:
+        """Raises ValueError if the saved chat was altered."""
+        row = self._db.execute("SELECT member_id, prompt, finished FROM chats WHERE id=?", (chat_id,)).fetchone()
+        if not row:
+            return None
+        rows = self._db.execute("SELECT n, data FROM pieces WHERE chat_id=? ORDER BY n", (chat_id,)).fetchall()
+        if [n for n, _ in rows] != list(range(len(rows))):
+            raise ValueError("pieces of this chat are missing")
+        pieces = [self._opened(data, chat_id, n) for n, data in rows]
+        return ChatRecord(chat_id, row[0], self._opened(row[1], chat_id, -1)[0], pieces, row[2])

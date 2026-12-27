@@ -1,10 +1,20 @@
+import contextlib
 import os
 import re
+import sqlite3
 import stat
+import statistics
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
 
 import pytest
 
 from pool import store
+
+ROOT = Path(__file__).parents[2]
 
 
 def test_vault_seals_and_opens():
@@ -150,3 +160,100 @@ def test_settings(db):
     assert db.get("model") == {"path": "y"}
     db.put("model", None)
     assert db.get("model", 3) is None
+
+
+def test_a_chat_is_saved_piece_by_piece(db):
+    db.chat_start("c1", "abc", [1, 2, 300000])
+    assert db.chat("c1") == store.ChatRecord("c1", "abc", [1, 2, 300000], [], None)
+    db.chat_append("c1", [5], "Hi")
+    db.chat_append("c1", [], "नमस्ते 👋")
+    db.chat_append("c1", [6, 7], "")
+    db.chat_finish("c1", "stop")
+    assert db.chat("c1") == store.ChatRecord(
+        "c1", "abc", [1, 2, 300000], [([5], "Hi"), ([], "नमस्ते 👋"), ([6, 7], "")], "stop"
+    )
+    assert db.chat("c2") is None
+
+
+def test_chat_mistakes_are_reported(db):
+    db.chat_start("c1", "abc", [])
+    with pytest.raises(ValueError):
+        db.chat_start("c1", "xyz", [9])
+    with pytest.raises(KeyError):
+        db.chat_append("nope", [1], "x")
+    with pytest.raises(KeyError):
+        db.chat_finish("nope", "stop")
+
+
+def test_nothing_readable_reaches_the_disk(db, tmp_path):
+    words = "the launch code is swordfish " * 4
+    tokens = list(range(70000, 70050))
+    db.chat_start("c1", "abc", tokens)
+    for _ in range(50):
+        db.chat_append("c1", tokens, words)
+
+    def check():
+        disk = b"".join(p.read_bytes() for p in tmp_path.glob("pool.db*"))
+        assert b"c1" in disk
+        for secret in (b"swordfish", "swordfish".encode("utf-16-le"), b"70000, 70001", b"70000,70001",
+                       struct.pack("<2I", 70000, 70001), struct.pack(">2I", 70000, 70001)):
+            assert secret not in disk
+
+    assert (tmp_path / "pool.db-wal").stat().st_size > 0
+    check()
+    db.close()
+    check()
+
+
+@pytest.mark.parametrize("damage", [
+    "UPDATE pieces SET data=substr(data,1,length(data)-1)||x'00' WHERE n=1",
+    "UPDATE pieces SET data=(SELECT data FROM pieces WHERE chat_id='c2' AND n=1) WHERE chat_id='c1' AND n=1",
+    "UPDATE pieces SET data=(SELECT data FROM pieces WHERE chat_id='c1' AND n=0) WHERE chat_id='c1' AND n=1",
+    "UPDATE pieces SET data=(SELECT prompt FROM chats WHERE id='c1') WHERE chat_id='c1' AND n=0",
+    "DELETE FROM pieces WHERE chat_id='c1' AND n=0",
+    "UPDATE chats SET prompt=(SELECT prompt FROM chats WHERE id='c2') WHERE id='c1'",
+])
+def test_tampering_is_noticed(db, tmp_path, damage):
+    for chat in ("c1", "c2"):
+        db.chat_start(chat, "abc", [1])
+        db.chat_append(chat, [2], "two")
+        db.chat_append(chat, [3], "three")
+    with contextlib.closing(sqlite3.connect(tmp_path / "pool.db")) as other, other:
+        other.execute(damage)
+    with pytest.raises(ValueError):
+        db.chat("c1")
+
+
+def test_saved_pieces_survive_a_killed_process(tmp_path):
+    script = (
+        "import sys, time\\n"
+        "from pool import store\\n"
+        "db = store.Store(sys.argv[1])\\n"
+        "db.chat_start('c1', 'abc', [1])\\n"
+        "for n in range(500):\\n"
+        "    db.chat_append('c1', [n], str(n))\\n"
+        "print('saved', flush=True)\\n"
+        "time.sleep(60)\\n"
+    )
+    child = subprocess.Popen([sys.executable, "-c", script, str(tmp_path)], stdout=subprocess.PIPE, cwd=ROOT)
+    try:
+        assert child.stdout.readline().strip() == b"saved"
+    finally:
+        child.kill()
+        child.wait()
+        child.stdout.close()
+    records = store.Store(tmp_path)
+    assert records.chat("c1").pieces == [([n], str(n)) for n in range(500)]
+    records.close()
+
+
+def test_appending_is_fast(db):
+    db.chat_start("c1", "abc", [1])
+    times = []
+    for n in range(500):
+        start = time.perf_counter()
+        db.chat_append("c1", [n], "word ")
+        times.append(time.perf_counter() - start)
+    median = statistics.median(times) * 1000
+    print(f"\nchat_append median {median:.3f} ms")
+    assert median < 1
