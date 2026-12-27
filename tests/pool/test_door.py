@@ -192,12 +192,12 @@ async def test_the_51st_pending_machine_is_turned_away(house):
 
 async def test_renew_gives_a_certificate_only_to_the_accepted(house):
     machine = Machine(house)
-    assert await house.renew(machine) == (200, {"status": "unknown", "pool": "Lab", "code": machine.code()})
+    assert await house.renew(machine) == (200, {"status": "unknown", "pool": "Lab"})
     await house.ask_to_join(machine)
     member = house.member_of(machine)
     for status in ("pending", "refused", "removed"):
         house.manager.store.set_status(member.id, status)
-        assert (await house.renew(machine))[1] == {"status": status, "pool": "Lab", "code": machine.code()}
+        assert (await house.renew(machine))[1] == {"status": status, "pool": "Lab"}
     house.manager.store.set_status(member.id, "accepted")
     _, answer = await house.renew(machine)
     assert answer["status"] == "accepted"

@@ -86,7 +86,6 @@ class Door:
         key = _public_key(body)  # also proves that the asker holds the private key
         member = next((m for m in self.m.store.members() if m.public_key == key), None)
         answer = {"status": member.status if member else "unknown", "pool": self.m.name}
-        answer["code"] = self.m.authority.pairing_code(key)
         if member and member.status == "accepted":
             answer["certificate"] = self.m.authority.issue(body["request"].encode(), member.id).decode()
         return web.json_response(answer)
