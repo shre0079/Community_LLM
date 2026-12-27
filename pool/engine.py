@@ -465,10 +465,11 @@ class Helper:
 
     async def start(self) -> int:
         port = _free_port()
-        argv = [str(self.bin_dir / _program("ggml-rpc-server")), "--host", "127.0.0.1", "--port", str(port), "-c"]
+        # Not with -c, its cache of weights: a load that is cut short leaves damaged files there, which it later trusts.
+        argv = [str(self.bin_dir / _program("ggml-rpc-server")), "--host", "127.0.0.1", "--port", str(port)]
         if self.devices:
             argv += ["-d", ",".join(self.devices)]
-        extra = {"GGML_RPC_NO_RDMA": "1", "GGML_NO_BACKTRACE": "1", "LLAMA_CACHE": str(self.workdir / "cache")}
+        extra = {"GGML_RPC_NO_RDMA": "1", "GGML_NO_BACKTRACE": "1"}
         self._child = _Child(argv, _environment(self.bin_dir, extra), self.workdir / "helper.log")
         await self._child.start()
         try:
@@ -589,7 +590,8 @@ def lead_args(
 
     args = ["-m", str(model_path), "--host", "127.0.0.1", "--port", str(port), "-c", str(ctx * slots), "-np", str(slots),
             "-fit", "off", "--no-ui", "--offline", "--no-context-shift", "--slot-save-path", str(slot_dir),
-            "-cram", "4096", "-b", "2048", "-ub", "512" if on_cpu else "2048"]
+            "-cram", "0",  # its store of old prompts takes memory the plan does not know of, and mixes up members
+            "-b", "2048", "-ub", "512" if on_cpu else "1024"]
     if rpc_ports:
         args += ["--rpc", ",".join(f"127.0.0.1:{p}" for p in rpc_ports)]  # must come before -dev
     devices = [f"RPC{i}" for i in range(sum(helper_device_counts))]
