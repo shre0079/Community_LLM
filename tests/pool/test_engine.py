@@ -624,3 +624,15 @@ async def test_split_over_two_helpers_writes_the_same_words(engine_dir, tiny_mod
     found = dict(re.findall(r"load_tensors: layer +(\d+) assigned to device ([A-Za-z]+\d*)", log))
     layers = [found[str(i)] for i in range(12)]
     assert layers == ["CPU"] * 4 + ["RPC0"] * 5 + ["RPC1"] * 3
+
+
+async def test_a_chat_on_a_split_line_can_be_saved_and_continued_elsewhere(engine_dir, tiny_model, tmp_path, whole):
+    async with Running(engine_dir, tmp_path, tiny_model, helpers=(5, 3), lead=4) as run:
+        first = await run.words(PROMPT, 16)
+        saved = await run.post("/slots/0?action=save", {"filename": "chat.bin"})
+    assert first == whole[:16] and saved["n_saved"] == len(PROMPT) + 15
+    assert (tmp_path / "slots" / "chat.bin").stat().st_size == saved["n_written"]
+    async with Running(engine_dir, tmp_path, tiny_model) as run:
+        restored = await run.post("/slots/0?action=restore", {"filename": "chat.bin"})
+        assert restored["n_restored"] == saved["n_saved"]
+        assert await run.words(PROMPT + first, 16) == whole[16:]
