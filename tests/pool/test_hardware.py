@@ -1,6 +1,9 @@
 import json
+import platform
 from pathlib import Path
+from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from pool import engine, hardware
@@ -170,3 +173,84 @@ def test_nvidia_driver(monkeypatch, output, version):
 
 def test_running_a_missing_program_gives_nothing():
     assert hardware._run("no-such-program-anywhere") is None
+
+
+def sys_net(tmp_path, **interfaces: dict[str, str]) -> Path:
+    """A pretend /sys/class/net; each interface is a dict of file or folder names."""
+    for iface, files in interfaces.items():
+        (tmp_path / iface).mkdir()
+        for name, text in files.items():
+            (tmp_path / iface / name).mkdir() if text is None else (tmp_path / iface / name).write_text(text)
+    return tmp_path
+
+
+def test_linux_link(tmp_path):
+    net = sys_net(tmp_path, eth0={"speed": "2500\n"}, wlan0={"wireless": None}, wlp2s0={"phy80211": None},
+                  tun0={"speed": "-1\n"}, br0={})
+    assert hardware.linux_link("eth0", net) == ("wired", 2500)
+    assert hardware.linux_link("wlan0", net) == ("wifi", None)
+    assert hardware.linux_link("wlp2s0", net) == ("wifi", None)
+    assert hardware.linux_link("tun0", net) == ("wired", None)
+    assert hardware.linux_link("br0", net) == ("wired", None)
+
+
+PORTS = """
+Hardware Port: Ethernet Adapter (en4)
+Device: en4
+Ethernet Address: 00:11:22:33:44:55
+
+Hardware Port: Wi-Fi
+Device: en0
+Ethernet Address: aa:bb:cc:dd:ee:ff
+
+Hardware Port: Thunderbolt Bridge
+Device: bridge0
+"""
+
+
+def test_parse_networksetup():
+    assert hardware.parse_networksetup(PORTS) == {"en0"}
+
+
+ADAPTERS = "Ethernet|802.3\r\nWi-Fi|Native 802.11\r\nWLAN 2|Wireless LAN\r\nvEthernet (WSL)|Unspecified\r\n"
+
+
+def test_parse_net_adapters():
+    assert hardware.parse_net_adapters(ADAPTERS) == {"Wi-Fi", "WLAN 2"}
+
+
+def address(ip: str):
+    return SimpleNamespace(address=ip)
+
+
+@pytest.fixture
+def interfaces(monkeypatch):
+    monkeypatch.setattr(psutil, "net_if_addrs", lambda: {
+        "en0": [address("192.168.1.20"), address("fe80::1%en0")], "en4": [address("10.0.0.5")], "Wi-Fi": [address("10.0.0.9")],
+    })
+    monkeypatch.setattr(psutil, "net_if_stats", lambda: {
+        "en0": SimpleNamespace(speed=0), "en4": SimpleNamespace(speed=10000), "Wi-Fi": SimpleNamespace(speed=866),
+    })
+
+
+@pytest.mark.parametrize(
+    "system, output, ip, link",
+    [
+        ("Darwin", PORTS, "192.168.1.20", ("wifi", 400)),
+        ("Darwin", PORTS, "fe80::1", ("wifi", 400)),
+        ("Darwin", PORTS, "10.0.0.5", ("wired", 10000)),
+        ("Windows", ADAPTERS, "10.0.0.9", ("wifi", 866)),
+        ("Windows", ADAPTERS, "10.0.0.5", ("wired", 10000)),
+        ("Darwin", None, "10.0.0.5", ("wired", 10000)),
+        ("Darwin", PORTS, "203.0.113.1", ("wired", 1000)),
+    ],
+)
+def test_link_type(monkeypatch, interfaces, system, output, ip, link):
+    monkeypatch.setattr(platform, "system", lambda: system)
+    fake_program(monkeypatch, {"networksetup": output, "powershell": output})
+    assert hardware.link_type(ip) == link
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="Linux only")
+def test_link_type_of_this_computer():
+    assert hardware.link_type("127.0.0.1") == ("wired", 1000)

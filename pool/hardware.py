@@ -1,10 +1,13 @@
 """What this machine has: GPUs, memory, cable or Wi-Fi, power."""
 import json
 import math
+import platform
 import re
 import subprocess
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+import psutil
 
 from pool.planner import Device, Machine
 
@@ -179,3 +182,54 @@ def nvidia_driver() -> float | None:
     """The NVIDIA driver's version, or None without a working one."""
     cards = _nvidia_cards()
     return cards[0][3] if cards else None
+
+
+def linux_link(interface: str, sys_net: Path = Path("/sys/class/net")) -> tuple[str, int | None]:
+    """("wired" or "wifi", Mbit/s if the system says)."""
+    folder = sys_net / interface
+    link = "wifi" if (folder / "wireless").exists() or (folder / "phy80211").exists() else "wired"
+    try:
+        speed = int((folder / "speed").read_text())
+    except (OSError, ValueError):
+        speed = 0
+    return link, speed if speed > 0 else None
+
+
+def parse_networksetup(text: str) -> set[str]:
+    """The Wi-Fi devices in `networksetup -listallhardwareports`."""
+    return set(re.findall(r"Hardware Port: (?:Wi-Fi|AirPort)\s*\nDevice: (\S+)", text))
+
+
+def parse_net_adapters(text: str) -> set[str]:
+    """The Wi-Fi adapters, from lines of "name|PhysicalMediaType"."""
+    rows = (line.split("|", 1) for line in text.splitlines() if "|" in line)
+    return {name for name, media in rows if "802.11" in media or "wireless" in media.lower()}
+
+
+def _interface(local_ip: str) -> str | None:
+    for name, addresses in psutil.net_if_addrs().items():
+        if any(a.address.split("%")[0] == local_ip for a in addresses):
+            return name
+    return None
+
+
+def link_type(local_ip: str) -> tuple[str, float]:
+    """("wired" or "wifi", Mbit/s) of the connection that has this address. Unknown ones count as wired."""
+    interface = _interface(local_ip)
+    if interface is None:
+        return "wired", 1000
+    link, speed, system = "wired", None, platform.system()
+    if system == "Linux":
+        link, speed = linux_link(interface)
+    elif system == "Darwin":
+        wifi = parse_networksetup(_run("networksetup", "-listallhardwareports") or "")
+        link = "wifi" if interface in wifi else "wired"
+    elif system == "Windows":
+        command = 'Get-NetAdapter | ForEach-Object { "$($_.Name)|$($_.PhysicalMediaType)" }'
+        wifi = parse_net_adapters(_run("powershell", "-NoProfile", "-Command", command, timeout=30) or "")
+        link = "wifi" if interface in wifi else "wired"
+    if not speed:
+        stats = psutil.net_if_stats().get(interface)
+        speed = stats.speed if stats else 0
+    usual = 400 if link == "wifi" else 1000
+    return link, speed if speed > 0 else usual
