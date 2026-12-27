@@ -188,4 +188,7 @@ class Desk:
             line for line in self.lines.values()
             if line.open and line.model == waiter.model and (line.trusted or not waiter.trusted_only)
         ]
-        return min(free, key=cost, default=None)
+        if lines and time.monotonic() - waiter.since < SLOW_AFTER:
+            enough = MUCH_SLOWER * min(line.ms for line in lines)
+            lines = [line for line in lines if line.ms <= enough]
+        return min((seat for line in lines for seat in line.seats if seat.member_id is None), key=cost, default=None)
