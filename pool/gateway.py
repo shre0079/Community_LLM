@@ -174,10 +174,11 @@ class Gateway:
             return
         request = {
             **chat.request["engine"], "prompt": tokens, "n_predict": left, "id_slot": seat.number,
-            "stream": True, "return_tokens": True, "cache_prompt": seat.owner == chat.member_id,
+            "stream": True, "return_tokens": True, "cache_prompt": seat.may_build_on(chat.member_id),
         }
         async with contextlib.aclosing(line.engine.write(request)) as events:
             async for event in events:
+                seat.owner = chat.member_id
                 if event.get("stop"):
                     line.measure(event.get("timings", {}))
                     chat.finish = "length" if event.get("stop_type") == "limit" else "stop"
@@ -219,11 +220,11 @@ class Gateway:
             while True:
                 seat = await self.desk.take(member_id, chat.prompt, chat.request["private"], chat.request["model"])
                 chat.line_id, chat.state = seat.line.id, "writing"
-                request = {**body, "id_slot": seat.number, "cache_prompt": seat.owner == member_id}
+                request = {**body, "id_slot": seat.number, "cache_prompt": seat.may_build_on(member_id)}
                 try:
                     async with contextlib.aclosing(seat.line.engine.raw(request)) as chunks:
                         async for chunk in chunks:
-                            started = True
+                            started, seat.owner = True, member_id
                             yield chunk
                     return
                 except LineLost as e:

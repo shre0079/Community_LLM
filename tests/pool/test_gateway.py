@@ -312,6 +312,25 @@ async def test_an_engine_builds_only_on_the_same_members_chats(gate):
     assert [r["cache_prompt"] for r in engine.requests] == [False, True, False, False]
 
 
+async def test_a_request_that_the_engine_refused_does_not_open_the_last_members_chat(gate):
+    class Picky(FakeEngine):
+        async def write(self, body):
+            if "grammar" in body:
+                self.requests.append(body)
+                raise BadRequest("this grammar makes no sense")
+            async for event in super().write(body):
+                yield event
+
+    engine = Picky()
+    gate.desk.open(line(1, engine), 1)
+    for member, more in (("ann", {}), ("eve", {"grammar": "x"}), ("eve", {}), ("eve", {})):
+        chat = await gate.start(member, ask(**more))
+        with contextlib.suppress(BadRequest):
+            async for _ in gate.write(chat):
+                pass
+    assert [r["cache_prompt"] for r in engine.requests] == [False, False, False, True]
+
+
 @pytest.mark.parametrize("given", [{}, {"max_tokens": None}, {"max_tokens": -1}, {"max_completion_tokens": None}])
 async def test_ways_to_say_no_limit(gate, given):
     engine = FakeEngine()

@@ -17,8 +17,10 @@ async def test_seats_go_back_to_the_line_that_read_the_chat():
     desk.open(line(1, read_ms=10), 2)
     desk.open(line(2, ms=11, read_ms=10), 2)
     first = await desk.take("a", [1] * 500)
+    first.owner = "a"
     desk.give_back(first, [1] * 500)
     other = await desk.take("b", [2] * 500)
+    other.owner = "b"
     desk.give_back(other, [2] * 500)
     assert await desk.take("a", [1] * 600) is first
     assert await desk.take("b", [2] * 600) is other
@@ -109,8 +111,11 @@ async def test_nobody_builds_on_somebody_elses_chat():
     desk.open(line(1, read_ms=10), 1)
     desk.open(line(2, ms=11, read_ms=10), 1)
     secret = await desk.take("a", [1] * 500)
+    secret.owner = "a"
     desk.give_back(secret, [1] * 500)
-    assert secret.owner == "a"
+    seat = await desk.take("b", [9])
+    desk.give_back(seat, [9])  # given up before the engine got it, so the seat still remembers the first chat
+    assert seat is secret and secret.owner == "a" and secret.held == [1] * 500
     desk.open(line(2, ms=9, read_ms=10), 1)
     assert (await desk.take("b", [1] * 500)).line.id == 2  # the faster line, although the other one has read it
 

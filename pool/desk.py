@@ -53,7 +53,16 @@ class Seat:
     number: int
     held: list[int] = field(default_factory=list)
     member_id: str | None = None  # who is using it now
-    owner: str | None = None  # whose chat it remembers. Nobody else's may build on that, or they could find out about it.
+    owner: str | None = None  # whose chat it remembers, if that is certain
+
+    def may_build_on(self, member_id: str) -> bool:
+        """Call this when the engine gets a chat: may it build on what the seat remembers?
+
+        Only the same member's chats may. Others could find out about it from how fast the first word comes.
+        Set the owner again once the engine has written something. Until then, it may remember the old chat or the new.
+        """
+        same, self.owner = self.owner == member_id, None
+        return same
 
 
 @dataclass(eq=False)
@@ -150,8 +159,10 @@ class Desk:
             raise
 
     def give_back(self, seat: Seat, held: list[int] | None = None) -> None:
-        seat.owner, seat.member_id = seat.member_id, None
-        seat.held = held if held is not None else []
+        """`held` is what the seat remembers now, if the engine has read it."""
+        if held is not None and seat.owner == seat.member_id:
+            seat.held = held
+        seat.member_id = None
         self._serve()
 
     def longest_wait(self) -> float:
