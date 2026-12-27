@@ -279,6 +279,49 @@ def _watchdog(pid: int) -> subprocess.Popen:
     )
 
 
+def _windows_job(pid: int) -> int:
+    """A job that Windows empties when our handle to it closes, holding process `pid`."""
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_uint64 * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    job = kernel.CreateJobObjectW(None, None)
+    limits = Extended()
+    limits.BasicLimitInformation.LimitFlags = 0x2000  # kill on job close
+    process = kernel.OpenProcess(0x0101, False, pid)  # set quota, terminate
+    ok = (
+        job
+        and process
+        and kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+        and kernel.AssignProcessToJobObject(job, process)
+    )
+    if process:
+        kernel.CloseHandle(process)
+    if not ok:
+        raise EngineError(f"Windows would not tie the engine to this app (error {ctypes.get_last_error()}).")
+    return job
+
+
 class _Child:
     """A program that dies with us, with its output kept in a capped log."""
 
@@ -315,6 +358,8 @@ class _Child:
         try:
             if sys.platform == "darwin":
                 guard = _watchdog(self.pid)
+            elif os.name == "nt":
+                guard = _windows_job(self.pid)
         except BaseException:
             self.process.kill()
             raise
@@ -346,6 +391,8 @@ class _Child:
             if isinstance(guard, subprocess.Popen):
                 guard.kill()
                 guard.wait()
+            elif guard:
+                ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(guard))
 
     async def wait(self) -> int:
         """The exit code, once the program has ended and its output is saved."""
