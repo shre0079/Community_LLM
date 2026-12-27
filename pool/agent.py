@@ -1,5 +1,6 @@
 """The app on each machine: joins the pool, does its share, and lets people here use the model."""
 import asyncio
+import contextlib
 import json
 import logging
 import platform
@@ -382,14 +383,17 @@ class Agent:
         """Deletes the models used longest ago, and says so if the disk is still too full."""
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
-            path.touch()
             return
-        others = sorted(path.parent.glob("*.gguf"), key=lambda p: p.stat().st_mtime, reverse=True)
-        for old in others[KEEP_MODELS - 1:]:
-            old.unlink()
+        part = path.with_name(path.name + ".part")
+        others = sorted((p for p in path.parent.iterdir() if p != part), key=lambda p: p.stat().st_atime, reverse=True)
+        whole = [p for p in others if p.suffix == ".gguf"]
+        for old in set(others) - set(whole[: KEEP_MODELS - 1]):
+            with contextlib.suppress(OSError):  # Windows keeps files that are in use
+                old.unlink()
         free = psutil.disk_usage(str(path.parent)).free
-        if free < size + 1_000_000_000:
-            raise OSError(f"The disk has {free / 1e9:.0f} GB free and the model needs {size / 1e9:.0f} GB.")
+        missing = size - (part.stat().st_size if part.exists() else 0)
+        if free < missing + 1_000_000_000:
+            raise OSError(f"The disk has {free / 1e9:.0f} GB free and the model needs {missing / 1e9:.0f} GB more.")
 
     # For the screen on this computer
 
