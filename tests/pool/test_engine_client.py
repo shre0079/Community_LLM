@@ -99,9 +99,10 @@ async def test_a_long_question_may_take_its_time_while_the_engine_is_well(odd):
 
     odd.answer = slow
     assert await odd.client.prompt({}) == "hi"
-    odd.healthy = False
-    with pytest.raises(Stuck):
+    odd.healthy = False  # it may be back in a moment, so it is not called stuck yet
+    with pytest.raises(LineLost) as caught:
         await odd.client.prompt({})
+    assert not isinstance(caught.value, Stuck)
 
 
 async def test_an_engine_that_stops_in_the_middle_is_stuck(odd):

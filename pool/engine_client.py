@@ -38,7 +38,9 @@ class EngineClient:
         try:
             while not (await asyncio.wait({task}, timeout=SILENT))[0]:
                 quiet += SILENT
-                if quiet >= longest or not await self.healthy():
+                if not await self.healthy():
+                    raise LineLost("the engine does not answer")
+                if quiet >= longest:
                     raise Stuck("the engine stopped working")
             return task.result()
         finally:
