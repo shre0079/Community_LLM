@@ -1,14 +1,18 @@
 """What this machine has: GPUs, memory, cable or Wi-Fi, power."""
+import asyncio
 import json
 import math
 import platform
 import re
+import shutil
+import socket
 import subprocess
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import psutil
 
+from pool import engine
 from pool.planner import Device, Machine
 
 # Memory bandwidth in GB/s from the makers' specifications: (desktop, laptop).
@@ -233,3 +237,54 @@ def link_type(local_ip: str) -> tuple[str, float]:
         speed = stats.speed if stats else 0
     usual = 400 if link == "wifi" else 1000
     return link, speed if speed > 0 else usual
+
+
+def _cpu_name() -> str:
+    system = platform.system()
+    if system == "Linux":
+        try:
+            found = re.search(r"model name\s*:\s*(.+)", Path("/proc/cpuinfo").read_text(errors="replace"))
+        except OSError:
+            found = None
+        if found:
+            return found[1].strip()
+    if system == "Darwin":
+        if name := (_run("sysctl", "-n", "machdep.cpu.brand_string") or "").strip():
+            return name
+    return platform.processor() or platform.machine()
+
+
+def _default_ip() -> str:
+    """The address of the connection this computer uses to reach others. Nothing is sent."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))
+            return s.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+
+
+def _plugged() -> bool | None:
+    """Whether a laptop is on mains power; None for a computer without a battery."""
+    battery = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
+    return None if battery is None else battery.power_plugged
+
+
+def _look(bin_dir: Path, gpus: list[tuple[Device, str]], local_ip: str | None) -> Hardware:
+    memory = psutil.virtual_memory()
+    devices = [device for device, _ in gpus] or [Device("CPU", "cpu", memory.total, memory.available, _DEFAULT["cpu"])]
+    shared = all(is_integrated(about, device.kind) for device, about in gpus)
+    apple = next((d.bandwidth for d in devices if d.kind == "metal"), None)
+    link, mbps = link_type(local_ip or _default_ip())
+    system = platform.system()
+    return Hardware(
+        {"Darwin": "macOS"}.get(system, system), _cpu_name(), memory.total, memory.available,
+        apple or _DEFAULT["cpu"], shared, devices, link, mbps, _plugged(),
+        shutil.disk_usage(bin_dir).free, [about for _, about in gpus],
+    )
+
+
+async def detect(bin_dir: Path, local_ip: str | None = None) -> Hardware:
+    """Looks at this computer. `local_ip` is the address it reaches the pool from, if known."""
+    gpus = devices_from(await engine.list_devices(bin_dir))
+    return await asyncio.to_thread(_look, Path(bin_dir), gpus, local_ip)

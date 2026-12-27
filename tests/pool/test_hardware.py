@@ -254,3 +254,33 @@ def test_link_type(monkeypatch, interfaces, system, output, ip, link):
 @pytest.mark.skipif(platform.system() != "Linux", reason="Linux only")
 def test_link_type_of_this_computer():
     assert hardware.link_type("127.0.0.1") == ("wired", 1000)
+
+
+def fake_engine(monkeypatch, text: str):
+    async def list_devices(bin_dir):
+        return engine.parse_devices(text)
+
+    monkeypatch.setattr(engine, "list_devices", list_devices)
+
+
+async def test_detect_on_this_computer(engine_dir):
+    hw = await hardware.detect(engine_dir)
+    assert [(d.name, d.kind) for d in hw.devices] == [("CPU", "cpu")] and hw.names == [] and hw.shared
+    assert 0 < hw.devices[0].free <= hw.devices[0].total == hw.ram_total
+    assert hw.ram_free <= hw.ram_total and hw.disk_free > 0 and hw.cpu
+    assert hw.os == {"Darwin": "macOS"}.get(platform.system(), platform.system())
+    assert hw.link in ("wired", "wifi") and hw.mbps > 0
+    assert hw.summary().startswith("CPU only, ")
+
+
+async def test_detect_with_a_graphics_card(monkeypatch, tmp_path):
+    fake_engine(monkeypatch, "  CUDA0: NVIDIA GeForce RTX 3060 (12288 MiB, 11000 MiB free)\n")
+    hw = await hardware.detect(tmp_path, "127.0.0.1")
+    assert hw.devices == [Device("CUDA0", "cuda", 12288 << 20, 11000 << 20, 360)]
+    assert not hw.shared and hw.summary() == "RTX 3060, 12 GB" and hw.ram_bandwidth == 50
+
+
+async def test_detect_on_a_mac(monkeypatch, tmp_path):
+    fake_engine(monkeypatch, "  MTL0: Apple M3 Pro (27648 MiB, 27647 MiB free)\n")
+    hw = await hardware.detect(tmp_path, "127.0.0.1")
+    assert hw.shared and hw.ram_bandwidth == 150
