@@ -120,11 +120,17 @@ class Agent:
         try:
             await self._look_around()
             while True:
-                if await self._be_accepted():
-                    await self._take_part()
-                    await asyncio.sleep(1)
-                else:
-                    await asyncio.sleep(3)
+                try:
+                    if await self._be_accepted():
+                        await self._take_part()
+                        await asyncio.sleep(1)
+                    else:
+                        await asyncio.sleep(3)
+                except Problem:
+                    raise
+                except Exception:  # this app should run for weeks, so nothing unforeseen may end it
+                    log.exception("something went wrong, trying again")
+                    await asyncio.sleep(5)
         finally:
             self._awake.set(False)
             if self.worker:
