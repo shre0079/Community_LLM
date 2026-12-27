@@ -116,7 +116,7 @@ def test_issued_certificate_names_the_member_and_cannot_sign(authority):
     key = ca.new_key()
     pem = authority.issue(ca.make_csr(key), "abc123")
     certificate = x509.load_pem_x509_certificate(pem)
-    assert names_in(pem) == ["pool:abc123"]
+    assert names_in(pem) == ["pool:abc123", "abc123.pool"]
     assert ca.public_bytes(key) == certificate.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
     assert not certificate.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
     usage = certificate.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
@@ -136,7 +136,7 @@ def test_request_cannot_choose_its_identity(authority):
     )
     pem = authority.issue(greedy, "abc123")
     certificate = x509.load_pem_x509_certificate(pem)
-    assert names_in(pem) == ["pool:abc123"]
+    assert names_in(pem) == ["pool:abc123", "abc123.pool"]
     assert certificate.subject.rfc4514_string() == "CN=abc123"
     assert not certificate.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
 
@@ -195,7 +195,7 @@ def identity(authority, folder, member_id, hours=24, key=None):
     return cert_path, key_path
 
 
-async def meet(server_ctx, client_ctx):
+async def meet(server_ctx, client_ctx, name=None):
     """Returns (who the server saw, who the client saw), or raises if either side refuses."""
     seen = asyncio.get_running_loop().create_future()
 
@@ -206,7 +206,7 @@ async def meet(server_ctx, client_ctx):
 
     server = await asyncio.start_server(serve, "127.0.0.1", 0, ssl=server_ctx)
     try:
-        reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1], ssl=client_ctx)
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1], ssl=client_ctx, server_hostname=name)
         try:
             if await reader.read(2) != b"hi":
                 raise ConnectionError("turned away")
@@ -226,6 +226,14 @@ def server(authority, tmp_path):
 async def test_both_sides_learn_who_the_other_is(authority, server, tmp_path):
     client = ca.client_context(authority.ca_pem, *identity(authority, tmp_path, "abc"))
     assert await meet(server, client) == ("abc", "manager")
+
+
+async def test_tls_itself_can_insist_on_the_manager(authority, server, tmp_path):
+    strict = ca.client_context(authority.ca_pem, *identity(authority, tmp_path, "abc"), check_host=True)
+    assert await meet(server, strict, ca.host_of("manager")) == ("abc", "manager")
+    impostor = ca.server_context(authority.ca_pem, *identity(authority, tmp_path, "def"), require_client=True)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        await meet(impostor, strict, ca.host_of("manager"))
 
 
 async def test_certificate_is_optional_only_when_asked(authority, server, tmp_path):

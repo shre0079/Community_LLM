@@ -149,12 +149,22 @@ class Authority:
             .add_extension(
                 x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH, ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
             )
-            .add_extension(x509.SubjectAlternativeName([x509.UniformResourceIdentifier(f"pool:{member_id}")]), critical=False)
+            .add_extension(_identity(member_id), critical=False)
             .add_extension(x509.SubjectKeyIdentifier.from_public_key(key), critical=False)
             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(self._key.public_key()), critical=False)
             .sign(self._key, hashes.SHA256())
         )
         return certificate.public_bytes(serialization.Encoding.PEM)
+
+
+def _identity(member_id: str) -> x509.SubjectAlternativeName:
+    """The name others check: as an address for ordinary HTTPS clients, and as an id for peer_id."""
+    return x509.SubjectAlternativeName([x509.UniformResourceIdentifier(f"pool:{member_id}"), x509.DNSName(host_of(member_id))])
+
+
+def host_of(member_id: str) -> str:
+    """The host name in a member's certificate. It exists only for checking who answered, not in any DNS."""
+    return f"{member_id}.pool"
 
 
 def expires_in(cert_pem: bytes) -> float:
@@ -222,10 +232,15 @@ def server_context(ca_pem: bytes, cert_path: Path, key_path: Path, require_clien
     return context
 
 
-def client_context(ca_pem: bytes, cert_path: Path | None = None, key_path: Path | None = None) -> ssl.SSLContext:
-    """Accepts any certificate of this pool, so the caller must check peer_id."""
+def client_context(
+    ca_pem: bytes, cert_path: Path | None = None, key_path: Path | None = None, check_host: bool = False
+) -> ssl.SSLContext:
+    """Accepts any certificate of this pool, so the caller must check peer_id.
+
+    With check_host, pass server_hostname=host_of(member_id) when connecting and TLS itself refuses anyone else.
+    """
     context = _context(ssl.PROTOCOL_TLS_CLIENT, ca_pem)
-    context.check_hostname = False
+    context.check_hostname = check_host
     if cert_path:
         context.load_cert_chain(cert_path, key_path)
     return context
