@@ -1,0 +1,44 @@
+"""What this machine has: GPUs, memory, cable or Wi-Fi, power."""
+import re
+
+# Memory bandwidth in GB/s from the makers' specifications: (desktop, laptop).
+_GEFORCE = {
+    "5090": (1792, 896), "5080": (960, 896), "5070 ti": (896, 672), "5070": (672, 384), "5060 ti": (448, 448),
+    "5060": (448, 384), "5050": (320, 384), "4090": (1008, 576), "4080 super": (736, 432), "4080": (717, 432),
+    "4070 ti super": (672, 672), "4070 ti": (504, 504), "4070 super": (504, 504), "4070": (504, 256),
+    "4060 ti": (288, 288), "4060": (272, 256), "4050": (192, 192), "3090 ti": (1008, 1008), "3090": (936, 936),
+    "3080 ti": (912, 512), "3080": (760, 448), "3070 ti": (608, 448), "3070": (448, 384), "3060 ti": (448, 448),
+    "3060": (360, 336), "3050 ti": (224, 192), "3050": (224, 192), "2080 ti": (616, 384), "2080 super": (496, 352),
+    "2080": (448, 384), "2070 super": (448, 352), "2070": (448, 352), "2060 super": (448, 352), "2060": (336, 336),
+    "1660 ti": (288, 288), "1660 super": (336, 336), "1660": (192, 192), "1650 super": (192, 160),
+    "1650 ti": (192, 192), "1650": (128, 128), "1630": (96, 96),
+}
+_APPLE = {
+    "1": (68, 200, 400, 800), "2": (100, 200, 400, 800), "3": (100, 150, 400, 819),
+    "4": (120, 273, 546, 1092), "5": (153, 307, 614, 1228),
+}
+_OTHERS = {
+    "a770": 560, "a750": 512, "a580": 512, "a380": 186, "b580": 456, "b570": 380,
+    "rx 9070 xt": 645, "rx 9070 gre": 432, "rx 9070": 645, "rx 9060 xt": 322, "rx 9060": 288,
+    "rx 7900 xtx": 960, "rx 7900 xt": 800, "rx 7900 gre": 576, "rx 7800 xt": 624, "rx 7700 xt": 432,
+    "rx 7600": 288, "rx 6950 xt": 576, "rx 6900 xt": 512, "rx 6800": 512, "rx 6750 xt": 432,
+    "rx 6700 xt": 384, "rx 6650 xt": 280, "rx 6600 xt": 256, "rx 6600": 224, "rx 6500 xt": 144,
+    "8060s": 256, "890m": 120, "780m": 90, "680m": 90, "iris": 70, "uhd": 50,
+    "arc(tm) graphics": 90, "arc graphics": 90, "radeon graphics": 60, "radeon(tm) graphics": 60,
+}
+_DEFAULT = {"cuda": 300, "metal": 100, "vulkan": 100, "cpu": 50}
+
+
+def bandwidth_of(description: str, kind: str = "vulkan") -> float:
+    """GB/s of a device's memory, going by its name."""
+    text = description.lower()
+    if found := re.search(r"[rg]tx\s*(\d{4}(?:\s*ti)?(?:\s*super)?)\b", text):
+        model = " ".join(re.findall(r"\d{4}|ti|super", found[1]))
+        if model in _GEFORCE:
+            return _GEFORCE[model]["laptop" in text]
+    if found := re.search(r"apple m([1-5])( pro| max| ultra)?\b", text):
+        return _APPLE[found[1]][[None, " pro", " max", " ultra"].index(found[2])]
+    for name in sorted(_OTHERS, key=len, reverse=True):
+        if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text):
+            return _OTHERS[name]
+    return _DEFAULT[kind]
