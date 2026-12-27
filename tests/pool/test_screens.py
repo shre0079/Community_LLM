@@ -137,3 +137,18 @@ def test_map_moves_a_machine_without_redrawing_it_and_marks_it_lost(page, manage
     expect(node(page, "a")).to_have_class(re.compile("offline"))
     expect(node(page, "c")).to_have_class(re.compile("helper"))
     expect(node(page, "c")).to_have_attribute("data-same", "yes")
+
+
+def test_map_shows_a_line_loading_and_then_serving(page, manager):
+    two_machine_pool(manager)
+    manager.state["lines"][0].update(state="loading", progress=0.3)
+    open_manager(page, manager)
+    expect(page.locator("#map")).to_contain_text("Line 1 · loading 30%")
+    expect(page.locator("#map .link")).to_have_class("link loading")
+    expect(page.locator("#map .fill")).to_have_count(1)
+    manager.state["lines"][0].update(state="ready", progress=1.0)
+    expect(page.locator("#map")).to_contain_text("Line 1 · serving")
+    expect(page.locator("#map .fill")).to_have_count(0)
+    manager.state["lines"][0]["state"] = "failed"
+    expect(page.locator("#map")).to_contain_text("Line 1 · stopped")
+    expect(page.locator("#map .link")).to_have_class("link failed")

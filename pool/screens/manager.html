@@ -47,6 +47,10 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 #map .node.offline text{fill:#2b0701}
 #map .node.gone rect{fill:transparent;stroke:#ff6f59;stroke-dasharray:6 4}
 #map .node.gone text{fill:#ffa595}
+#map .link.loading,#map .link.draining{stroke-dasharray:8 8;animation:march 1s linear infinite}
+#map .link.failed{stroke:#ff6f59;stroke-dasharray:4 8}
+#map .track{fill:#00251f}#map .fill{fill:#e6f5c8;transition:width 1s linear}
+@keyframes march{to{stroke-dashoffset:-16}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -74,7 +78,7 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 <p class="soft" id="map-summary"></p>
 <div class="mapbox"><svg id="map" role="group" aria-label="Pool map" height="60">
 <rect class="hub" x="0" y="0" height="40" width="100%" rx="6"/><text class="hub-text" x="14" y="25" id="hub-text">Manager app</text>
-<g id="map-links"></g><g id="map-labels"></g><g id="map-nodes"></g>
+<g id="map-links"></g><g id="map-progress"></g><g id="map-labels"></g><g id="map-nodes"></g>
 </svg></div>
 </section>
 </main>
@@ -201,6 +205,8 @@ const clip = (text, width, letter = 8) => {
 };
 const count = (n, word) => n + " " + word + (n === 1 ? "" : "s");
 const LINE_WORDS = { ready: "serving", loading: "loading", draining: "finishing, then closing", failed: "stopped" };
+const lineWords = line => LINE_WORDS[line.state] +
+  (line.state === "loading" ? " " + Math.round(line.progress * 100) + "%" : "");
 function share(line, stage) {
   const all = line.stages.reduce((sum, s) => sum + s.layers, 0);
   return all ? stage.layers / all : 0;
@@ -212,7 +218,7 @@ function layout(s, width) {
   const members = new Map(s.members.map(m => [m.id, m]));
   let y = 52;
   for (const line of s.lines) {
-    labels.push({ key: "line" + line.id, x: 28, y: y + 16, text: "Line " + line.id + " · " + LINE_WORDS[line.state] });
+    labels.push({ key: "line" + line.id, x: 28, y: y + 16, text: "Line " + line.id + " · " + lineWords(line) });
     const top = y + 30, gap = 6, room = width - 28 - gap * (line.stages.length - 1);
     let x = 28;
     for (const stage of line.stages) {
@@ -225,7 +231,7 @@ function layout(s, width) {
       x += w + gap;
     }
     lines.push({ id: line.id, state: line.state, progress: line.progress, mid: top + 26, top, end: x - gap });
-    y = top + 68;
+    y = top + (line.state === "loading" ? 76 : 68);
   }
   // Machines that are in no line: ready ones first, then the ones that went away.
   const used = new Set(nodes.map(n => n.id));
@@ -273,6 +279,13 @@ function drawMap(s) {
     path.setAttribute("class", "link " + l.state);
     set(path, { d: "M10 40V" + l.mid + "H" + l.end });
   });
+  keyed($("map-progress"), plan.lines.filter(l => l.state === "loading"), l => l.id,
+    () => svg("g", {}, svg("rect", { class: "track", height: 6, rx: 3 }), svg("rect", { class: "fill", height: 6, rx: 3 })),
+    (bar, l) => {
+      set(bar.firstChild, { x: 28, y: l.top + 58, width: width - 30 });
+      set(bar.lastChild, { x: 28, y: l.top + 58 });
+      bar.lastChild.style.width = (width - 30) * l.progress + "px";
+    });
   keyed($("map-labels"), plan.labels, l => l.key, () => svg("text"), (text, l) => {
     set(text, { x: l.x, y: l.y });
     setText(text, l.text);
