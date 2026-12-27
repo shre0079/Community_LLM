@@ -42,6 +42,11 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 #map .node.lead rect{stroke-width:3}
 #map .hub{fill:#e6f5c8}#map .hub-text{fill:#00352d}
 #map .link{fill:none;stroke:#e6f5c8;stroke-width:4;transition:stroke .4s}
+#map .node.spare rect{fill:transparent;stroke:#8fb3a4;stroke-dasharray:6 4}
+#map .node.offline rect{fill:#ff6f59;stroke:#ff6f59;stroke-dasharray:none}
+#map .node.offline text{fill:#2b0701}
+#map .node.gone rect{fill:transparent;stroke:#ff6f59;stroke-dasharray:6 4}
+#map .node.gone text{fill:#ffa595}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -221,6 +226,26 @@ function layout(s, width) {
     }
     lines.push({ id: line.id, state: line.state, progress: line.progress, mid: top + 26, top, end: x - gap });
     y = top + 68;
+  }
+  // Machines that are in no line: ready ones first, then the ones that went away.
+  const used = new Set(nodes.map(n => n.id));
+  const idle = s.members.filter(m => !used.has(m.id));
+  const columns = Math.max(1, Math.floor((width - 20) / 150));
+  const chip = (width - 28 - 8 * (columns - 1)) / columns;
+  for (const [key, title, machines] of [["spare", "Spare machines", idle.filter(m => m.online)],
+                                        ["gone", "Offline", idle.filter(m => !m.online)]]) {
+    if (!machines.length) continue;
+    labels.push({ key, x: 28, y: y + 16, text: title });
+    machines.forEach((m, i) => {
+      const w = Math.min(chip, 220), sub = key === "gone" ? "offline" : m.summary || "ready";
+      nodes.push({ id: m.id, x: 28 + (i % columns) * (w + 8), y: y + 26 + Math.floor(i / columns) * 60, w,
+        name: m.name, sub, kind: key, title: m.name + ": " + (key === "gone" ? "offline" : "spare") });
+    });
+    y += 30 + Math.ceil(machines.length / columns) * 60;
+  }
+  if (!s.members.length) {
+    labels.push({ key: "empty", x: 14, y: y + 14, text: clip("No machines yet. Share the join link.", width - 20, 7.4) });
+    y += 24;
   }
   return { lines, nodes, labels, height: y };
 }

@@ -114,3 +114,26 @@ def test_map_draws_each_machines_share_of_a_line_to_scale(page, manager):
     narrow, wide = (float(node(page, id).locator("rect").get_attribute("width")) for id in "ab")
     assert wide / narrow == pytest.approx(3, rel=0.02)
     expect(page.locator("#map-summary")).to_have_text("1 line · 2 machines online · 0 chats")
+
+
+def test_map_keeps_spare_and_offline_machines_apart(page, manager):
+    two_machine_pool(manager)
+    manager.state["members"] += [member("c", "Chen's Mac"), member("d", "Dev box", online=False, role=None)]
+    open_manager(page, manager)
+    expect(page.locator("#map")).to_contain_text("Spare machines")
+    expect(page.locator("#map")).to_contain_text("Offline")
+    expect(node(page, "c")).to_have_class(re.compile("spare"))
+    expect(node(page, "d")).to_have_class(re.compile("gone"))
+
+
+def test_map_moves_a_machine_without_redrawing_it_and_marks_it_lost(page, manager):
+    two_machine_pool(manager)
+    manager.state["members"].append(member("c", "Chen's Mac"))
+    open_manager(page, manager)
+    node(page, "c").evaluate("e => e.dataset.same = 'yes'")
+    assert node(page, "c").evaluate("e => getComputedStyle(e).transitionDuration") != "0s"
+    manager.state["members"][0]["online"] = False
+    manager.state["lines"] = [line(1, ("a", "Asha's laptop", 10), ("c", "Chen's Mac", 10), ("b", "Ben's PC", 20))]
+    expect(node(page, "a")).to_have_class(re.compile("offline"))
+    expect(node(page, "c")).to_have_class(re.compile("helper"))
+    expect(node(page, "c")).to_have_attribute("data-same", "yes")
