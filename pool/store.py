@@ -19,6 +19,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS members (
     id TEXT PRIMARY KEY, name TEXT, public_key BLOB UNIQUE, status TEXT,
     added REAL, last_seen REAL, hardware TEXT, trusted INTEGER);
+CREATE TABLE IF NOT EXISTS events (n INTEGER PRIMARY KEY AUTOINCREMENT, t REAL, kind TEXT, text TEXT, member TEXT);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 """
 
 
@@ -123,3 +125,19 @@ class Store:
 
     def set_trusted(self, id: str, trusted: bool) -> None:
         self._change(id, "trusted=?", int(trusted))
+
+    def log(self, kind: str, text: str, member_id: str | None = None) -> None:
+        self._db.execute(
+            "INSERT INTO events (t, kind, text, member) VALUES (?,?,?,?)", (self._clock(), kind, text, member_id)
+        )
+
+    def events(self, limit: int = 100) -> list[dict]:
+        rows = self._db.execute("SELECT t, kind, text, member FROM events ORDER BY n DESC LIMIT ?", (limit,))
+        return [dict(zip(("t", "kind", "text", "member"), row)) for row in rows]
+
+    def get(self, key: str, default=None):
+        row = self._db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def put(self, key: str, value) -> None:
+        self._db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))

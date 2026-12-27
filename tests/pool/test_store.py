@@ -129,3 +129,24 @@ def test_a_lost_key_is_not_silently_replaced(tmp_path):
     with pytest.raises(ValueError):
         store.Store(tmp_path)
     assert not (tmp_path / "store.key").exists()
+
+
+def test_events_newest_first(db, clock):
+    db.log("join", "a asked to join", "abc")
+    clock.now += 5
+    db.log("model", "model loaded")
+    assert db.events() == [
+        {"t": 1005.0, "kind": "model", "text": "model loaded", "member": None},
+        {"t": 1000.0, "kind": "join", "text": "a asked to join", "member": "abc"},
+    ]
+    assert len(db.events(limit=1)) == 1
+
+
+def test_settings(db):
+    assert db.get("model") is None
+    assert db.get("model", 3) == 3
+    db.put("model", {"path": "x", "ctx": 8192})
+    db.put("model", {"path": "y"})
+    assert db.get("model") == {"path": "y"}
+    db.put("model", None)
+    assert db.get("model", 3) is None
