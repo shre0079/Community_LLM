@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from pool import __version__
+from pool.engine import EngineError
 from pool.screen import Problem
 
 HOME = Path.home() / ".gpu-pool"
@@ -96,7 +97,7 @@ def main() -> int:
             with contextlib.suppress(KeyboardInterrupt):
                 asyncio.run(until_stopped(args))
         return 0
-    except (Problem, ValueError, OSError) as e:
+    except (Problem, EngineError, ValueError, OSError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
 

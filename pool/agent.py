@@ -162,8 +162,8 @@ class Agent:
         try:
             async with aiohttp.ClientSession() as internet:
                 self.bin_dir = await engine.install(internet, build, self.folder / "engine", progress)
-        except aiohttp.ClientError as e:
-            raise Problem("The engine could not be downloaded from GitHub. Is this computer online?") from e
+        except (aiohttp.ClientError, engine.EngineError) as e:
+            raise Problem(f"The engine could not be fetched from GitHub. Is this computer online? ({e})") from e
         self.hardware = hardware.load_override(pretend) if pretend else await hardware.detect(self.bin_dir)
 
     def _new_session(self, context: ssl.SSLContext) -> aiohttp.ClientSession:
