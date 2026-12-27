@@ -110,6 +110,25 @@ def test_reply_survives_losing_the_machine_that_writes_it(pool):
     assert {name for x in lines for name in holder(pool, x)} == set(machines) - set(lost)
 
 
+def test_reply_survives_a_machine_that_goes_silent(pool):
+    """As if a cable came loose: no connection is closed, there is just no answer any more."""
+    machines = {n: pool.add(n) for n in ("a", "b")}
+    client = pool.add("client", gb=0.001)
+    pool.load(2)
+    whole = client.chat(QUESTION, LONG)
+    lost = []
+
+    def freeze():
+        lost.append(machines[writer(pool)])
+        lost[0].freeze()
+
+    started = time.time()
+    assert cut_during_reply(client, freeze) == whole
+    assert time.time() - started < 60
+    lost[0].thaw()
+    pool.manager.ready(2)
+
+
 def test_split_line_survives_losing_a_helper(pool):
     small = {n: pool.add(n, gb=0.3) for n in ("a", "b")}
     big = pool.add("big", gb=4, bandwidth=10)

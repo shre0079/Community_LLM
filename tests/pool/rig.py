@@ -74,6 +74,14 @@ class App:
                 pass
         self.process.wait()
 
+    def freeze(self):
+        for p in self.family():
+            p.suspend()
+
+    def thaw(self):
+        for p in self.family():
+            p.resume()
+
     def stop(self):
         if self.process.poll() is None:
             self.process.terminate()
