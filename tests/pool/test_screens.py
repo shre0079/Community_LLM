@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from fake_api import TOKEN, Manager
+from fake_api import TOKEN, Manager, member, pending
 
 sync_api = pytest.importorskip("playwright.sync_api")
 expect = sync_api.expect
@@ -65,3 +65,31 @@ def test_manager_without_the_token_says_where_to_look(page, manager):
     expect(page.get_by_text("Open the address printed by the manager app")).to_be_visible()
     expect(page.locator("#app")).to_be_hidden()
     assert TOKEN not in page.url
+
+
+def test_waiting_machines_show_their_code_and_can_be_accepted_or_refused(page, manager):
+    open_manager(page, manager)
+    expect(page.locator("#waiting")).to_be_hidden()
+    manager.state["pending"] = [pending("a1", "Asha's laptop", "123 456"), pending("b2", "Ben's PC", "987 654")]
+    asha = page.locator("#waiting article").filter(has_text="Asha's laptop")
+    expect(asha.locator(".code")).to_have_text("123 456")
+    expect(asha).to_contain_text("RTX 3060, 12 GB")
+    expect(asha).to_contain_text("Check that this code matches the one on their screen")
+    assert asha.locator(".code").evaluate("e => parseFloat(getComputedStyle(e).fontSize)") >= 44
+    asha.get_by_role("button", name="Accept").click()
+    expect(page.locator("#waiting article")).to_have_count(1)
+    page.locator("#waiting").get_by_role("button", name="Refuse").click()
+    expect(page.locator("#waiting")).to_be_hidden()
+    assert manager.called("/api/accept") == [{"id": "a1"}]
+    assert manager.called("/api/refuse") == [{"id": "b2"}]
+    assert all(headers["X-Pool"] == "1" for _, _, headers in manager.posts)
+
+
+def test_manager_shows_why_a_change_failed(page, manager):
+    page.allowed_errors.append("400")
+    manager.state["pending"] = [pending("a1", "Asha's laptop")]
+    manager.errors["/api/accept"] = "That machine stopped waiting"
+    open_manager(page, manager)
+    page.get_by_role("button", name="Accept").click()
+    expect(page.get_by_role("alert")).to_have_text("That machine stopped waiting")
+    expect(page.get_by_role("button", name="Accept")).to_be_enabled()

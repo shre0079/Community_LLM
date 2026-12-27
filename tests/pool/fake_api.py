@@ -24,6 +24,17 @@ def manager_state() -> dict:
             "pending": [], "members": [], "model": None, "lines": [], "chats": [], "events": []}
 
 
+def pending(id: str, name: str, code: str = "123 456") -> dict:
+    return {"id": id, "name": name, "code": code, "summary": "RTX 3060, 12 GB", "os": "Windows",
+            "since": 1767000000}
+
+
+def member(id: str, name: str, **changes) -> dict:
+    return {"id": id, "name": name, "online": True, "trusted": False, "summary": "RTX 3060, 12 GB",
+            "os": "Windows", "free_gb": 10.1, "total_gb": 12.0, "link": "wired", "rtt_ms": 0.4,
+            "line": None, "role": "spare", "warn": None, **changes}
+
+
 class Fake:
     """One fake app. Change `state` at any time; `posts` records every POST it got."""
 
@@ -118,6 +129,17 @@ class Fake:
 class Manager(Fake):
     def __init__(self) -> None:
         super().__init__("manager")
+
+    async def act(self, request: web.Request, path: str, body: dict) -> web.StreamResponse:
+        state = self.state
+        if path in ("/api/accept", "/api/refuse"):
+            machine = next(m for m in state["pending"] if m["id"] == body["id"])
+            state["pending"].remove(machine)
+            if path == "/api/accept":
+                state["members"].append(member(machine["id"], machine["name"]))
+        else:
+            return await super().act(request, path, body)
+        return web.json_response({})
 
 
 if __name__ == "__main__":

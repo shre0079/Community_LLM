@@ -29,6 +29,10 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 .soft{color:var(--soft);font-size:14px}
 .trouble{background:var(--coral);color:var(--coral-ink);padding:10px max(16px,calc(50vw - 570px));font-weight:600;margin:0;max-width:none}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.card{border:2px solid var(--rule);border-radius:10px;padding:16px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:14px}
+.card.waiting{border-color:var(--coral);background:var(--panel)}
+.code{font:700 clamp(44px,12vw,60px)/1.1 "Inter Tight",Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.04em;margin:6px 0;white-space:nowrap}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -120,6 +124,39 @@ async function login() {
 renderers.push(s => {
   setText($("pool-name"), s.pool.name);
   document.title = s.pool.name + " — pool manager";
+});
+function fail(error) {
+  if (error instanceof Locked) return;
+  setText($("problem"), error.message);
+  $("problem").hidden = false;
+  setTimeout(() => { $("problem").hidden = true; }, 8000);
+}
+// Send one change, then show the result straight away. Buttons stay off until then.
+async function send(path, body, buttons = []) {
+  buttons.forEach(button => { button.disabled = true; });
+  $("problem").hidden = true;
+  try { await api(path, body); await poll(); return true; }
+  catch (error) { fail(error); return false; }
+  finally { buttons.forEach(button => { button.disabled = false; }); }
+}
+function waitingCard(machine) {
+  const answer = path => () => send(path, { id: machine.id }, [accept, refuse]);
+  const accept = el("button", { type: "button", onclick: answer("/api/accept") }, "Accept");
+  const refuse = el("button", { type: "button", class: "quiet", onclick: answer("/api/refuse") }, "Refuse");
+  return el("article", { class: "card waiting" },
+    el("h3", { class: "name" }),
+    el("p", { class: "soft what" }),
+    el("p", { class: "code" }),
+    el("p", {}, "Check that this code matches the one on their screen."),
+    el("div", { class: "row" }, accept, refuse));
+}
+renderers.push(s => {
+  $("waiting").hidden = !s.pending.length;
+  keyed($("waiting-list"), s.pending, m => m.id, waitingCard, (card, m) => {
+    setText(card.querySelector(".name"), m.name);
+    setText(card.querySelector(".what"), [m.summary, m.os].filter(Boolean).join(" · "));
+    setText(card.querySelector(".code"), m.code);
+  });
 });
 // start
 addEventListener("hashchange", login);
