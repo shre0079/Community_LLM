@@ -1,17 +1,23 @@
+import asyncio
 import hashlib
 import io
 import os
 import platform
 import subprocess
+import sys
 import tarfile
+import time
 import zipfile
 from pathlib import Path
 
 import aiohttp
+import psutil
 import pytest
 from aiohttp import web
 
 from pool import engine
+
+ROOT = Path(__file__).parents[2]
 
 
 @pytest.mark.parametrize(
@@ -267,3 +273,37 @@ async def test_list_devices_of_the_real_program(engine_dir):
 async def test_list_devices_says_what_is_missing(tmp_path):
     with pytest.raises(engine.EngineError, match="llama-server"):
         await engine.list_devices(tmp_path)
+
+
+def python_child(tmp_path, code: str, cap: int = engine.LOG_CAP) -> engine._Child:
+    return engine._Child([sys.executable, "-u", "-c", code], dict(os.environ), tmp_path / "child.log", cap)
+
+
+async def test_child_output_goes_to_a_capped_log(tmp_path):
+    child = python_child(tmp_path, "for i in range(20000): print('line', i)", cap=10_000)
+    await child.start()
+    assert await child.wait() == 0
+    assert not child.alive
+    assert child.lines[-1] == "line 19999"
+    kept = sorted(tmp_path.iterdir())
+    assert [p.name for p in kept] == ["child.log", "child.log.old"]
+    assert all(p.stat().st_size <= 10_000 for p in kept)
+    assert "line 19999" in kept[0].read_text()
+
+
+async def test_child_stop_kills_one_that_will_not_leave(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "STOP_WAIT", 0.3)
+    code = "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('deaf'); time.sleep(60)"
+    child = python_child(tmp_path, code)
+    await child.start()
+    while "deaf" not in child.lines:
+        await asyncio.sleep(0.02)
+    await asyncio.wait_for(child.stop(), 10)
+    assert not child.alive
+
+
+def test_children_do_not_get_our_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("MY_SECRET", "x")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    env = engine._environment(tmp_path, {"A": "b"})
+    assert "MY_SECRET" not in env and env["CUDA_VISIBLE_DEVICES"] == "1" and env["A"] == "b"

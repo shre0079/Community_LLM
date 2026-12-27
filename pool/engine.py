@@ -5,8 +5,11 @@ import os
 import posixpath
 import re
 import shutil
+import subprocess
+import sys
 import tarfile
 import zipfile
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -15,6 +18,8 @@ import aiohttp
 
 TAG = "b13729"
 BASE_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{TAG}/"
+LOG_CAP = 5_000_000
+STOP_WAIT = 5.0
 
 _ARCHIVES: dict[str, tuple[tuple[str, str], ...]] = {
     "macos-arm64": (
@@ -253,3 +258,75 @@ async def list_devices(bin_dir: Path) -> list[tuple[str, str, int, int]]:
     if process.returncode:
         raise EngineError(f"llama-server could not list the GPUs (exit code {process.returncode}).")
     return parse_devices(out.decode(errors="replace"))
+
+
+class _Child:
+    """A program with its output kept in a capped log."""
+
+    def __init__(self, argv: list[str], env: dict[str, str], log: Path, cap: int = LOG_CAP):
+        self.argv, self.env, self.log, self.cap = argv, env, Path(log), cap
+        self.lines: deque[str] = deque(maxlen=200)
+        self.process: asyncio.subprocess.Process | None = None
+        self._done: asyncio.Task | None = None
+
+    @property
+    def pid(self) -> int:
+        return self.process.pid
+
+    @property
+    def alive(self) -> bool:
+        return self.process is not None and self.process.returncode is None
+
+    async def start(self) -> None:
+        options = {}
+        if os.name == "nt":
+            options["creationflags"] = subprocess.CREATE_NO_WINDOW
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.process = await asyncio.create_subprocess_exec(
+                *self.argv, env=self.env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options,
+            )
+        except OSError as e:
+            raise EngineError(f"Could not start {Path(self.argv[0]).name}: {e}") from e
+        self._done = asyncio.create_task(self._follow())
+
+    async def _follow(self) -> None:
+        def open_log():
+            return open(os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb", buffering=0)
+
+        out, written, rest = open_log(), 0, b""
+        try:
+            while chunk := await self.process.stdout.read(65536):
+                *lines, rest = (rest + chunk).split(b"\n")
+                rest = rest[-self.cap // 2 :]
+                for line in lines:
+                    data = line[-self.cap // 2 :] + b"\n"
+                    if written + len(data) > self.cap:
+                        out.close()
+                        os.replace(self.log, self.log.with_name(self.log.name + ".old"))
+                        out, written = open_log(), 0
+                    written += out.write(data)
+                    self.lines.append(data.decode(errors="replace").rstrip())
+            if rest:
+                out.write(rest[: self.cap - written])
+                self.lines.append(rest.decode(errors="replace").rstrip())
+        finally:
+            out.close()
+            await self.process.wait()
+
+    async def wait(self) -> int:
+        """The exit code, once the program has ended and its output is saved."""
+        await asyncio.shield(self._done)
+        return self.process.returncode
+
+    async def stop(self) -> None:
+        if not self._done:
+            return
+        if self.alive:
+            self.process.terminate()
+            try:
+                await asyncio.wait_for(self.wait(), STOP_WAIT)
+            except asyncio.TimeoutError:
+                self.process.kill()
+        await self.wait()
