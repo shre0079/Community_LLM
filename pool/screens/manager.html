@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pool manager</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--ink:#10211d;--soft:#4b5f59;--rule:#c9d6d0;--green:#00463c;--lime:#e6f5c8;--coral:#ff6f59;--coral-ink:#2b0701;--panel:#f1f9e2;--bad:#b3321f;--btn:#00463c;--btn-ink:#e6f5c8}
+@media(prefers-color-scheme:dark){:root{--bg:#0c1a17;--ink:#e8f0ea;--soft:#a9bcb4;--rule:#2c443d;--panel:#12332b;--bad:#ffa595;--btn:#e6f5c8;--btn-ink:#00352d}}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-wrap:anywhere}
+h1,h2,h3{font-family:"Inter Tight",Inter,system-ui,sans-serif;line-height:1.12;margin:0;text-wrap:balance}
+h1{font-size:clamp(24px,4vw,32px)}h2{font-size:clamp(21px,2.6vw,26px);margin-bottom:12px}h3{font-size:18px}
+p{margin:0 0 10px;max-width:68ch}
+header{background:var(--green);color:var(--lime);padding:18px max(16px,calc(50vw - 570px))}
+header p{margin:4px 0 0;color:#d3e5c4}
+main{padding:0 max(16px,calc(50vw - 570px)) 48px}
+section{padding-top:28px}
+button,select,input{font:600 16px Inter,system-ui,sans-serif;min-height:44px;border-radius:6px;padding:8px 14px}
+button{background:var(--btn);color:var(--btn-ink);border:2px solid var(--btn);cursor:pointer;min-width:44px}
+button.quiet{background:transparent;color:var(--ink);border-color:var(--rule)}
+button.bad{background:var(--coral);border-color:var(--coral);color:var(--coral-ink)}
+button:disabled{opacity:.45;cursor:default}
+input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);font-weight:400;max-width:100%}
+:focus-visible{outline:3px solid var(--coral);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.soft{color:var(--soft);font-size:14px}
+.trouble{background:var(--coral);color:var(--coral-ink);padding:10px max(16px,calc(50vw - 570px));font-weight:600;margin:0;max-width:none}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+<h1 id="pool-name">Your pool</h1>
+<p>Pool manager</p>
+</header>
+<p class="trouble" id="away" role="status" hidden>Can't reach the manager app. Trying again…</p>
+<p class="trouble" id="problem" role="alert" hidden></p>
+<p class="sr" id="announce" aria-live="polite"></p>
+<main id="locked" hidden>
+<section>
+<h2>Open the address printed by the manager app</h2>
+<p>This screen only works from the full address shown when the manager app starts. Look in its window, then open that address here.</p>
+</section>
+</main>
+<main id="app" hidden>
+</main>
+<script nonce="__NONCE__">
+"use strict";
+const $ = id => document.getElementById(id);
+const renderers = [];
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs || {})) {
+    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+    else if (value !== false && value != null) node.setAttribute(name, value === true ? "" : value);
+  }
+  node.append(...children.filter(child => child != null));
+  return node;
+}
+function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
+// Keeps one child per item, so buttons and typed text survive a refresh.
+function keyed(parent, items, key, create, update) {
+  const old = new Map([...parent.children].map(node => [node.dataset.k, node]));
+  items.forEach((item, i) => {
+    const k = String(key(item));
+    let node = old.get(k);
+    if (!node) { node = create(item); node.dataset.k = k; }
+    old.delete(k);
+    update(node, item);
+    if (parent.children[i] !== node) parent.insertBefore(node, parent.children[i] || null);
+  });
+  old.forEach(node => node.remove());
+}
+
+class Locked extends Error {}
+async function api(path, body) {
+  const options = { signal: AbortSignal.timeout(20000) };
+  if (body !== undefined) {
+    options.method = "POST";
+    options.headers = { "Content-Type": "application/json", "X-Pool": "1" };
+    options.body = JSON.stringify(body);
+  }
+  const answer = await fetch(path, options);
+  if (answer.status === 401) { showLocked(); throw new Locked("Not signed in"); }
+  const data = await answer.json().catch(() => ({}));
+  if (!answer.ok) throw new Error(data.error || "That didn't work. Try again.");
+  return data;
+}
+function showLocked() { $("app").hidden = true; $("locked").hidden = false; $("away").hidden = true; }
+
+let state = null, timer = 0, polling = false;
+function render() { for (const draw of renderers) draw(state); }
+async function poll() {
+  clearTimeout(timer);
+  if (polling) return;
+  polling = true;
+  try {
+    state = await api("/api/state");
+    $("locked").hidden = true; $("app").hidden = false; $("away").hidden = true;
+    render();
+  } catch (error) {
+    if (!(error instanceof Locked)) $("away").hidden = false;
+  }
+  polling = false;
+  timer = setTimeout(poll, 1000);
+}
+async function login() {
+  const token = location.hash.slice(1);
+  if (token) {
+    try { await api("/api/login", { token }); } catch (error) { /* the next poll says what is wrong */ }
+    history.replaceState(null, "", location.pathname);
+  }
+  poll();
+}
+renderers.push(s => {
+  setText($("pool-name"), s.pool.name);
+  document.title = s.pool.name + " — pool manager";
+});
+// start
+addEventListener("hashchange", login);
+login();
+</script>
+</body>
+</html>
