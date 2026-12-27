@@ -46,13 +46,22 @@ class Station:
     port: int
     available: bool = True
     trusted: bool = False
-    rtt_ms: float | None = None  # None: the manager cannot reach its port
-    warn: str | None = None
+    sharing: bool = True
+    free_now: int = 0
+    rtt_ms: float | None = None  # None until the manager has reached its port
+    blocked: bool = False  # the manager tried its port in vain
+    trouble: str | None = None  # what the machine itself reports
     since: float = field(default_factory=time.monotonic)
 
     @property
     def usable(self) -> bool:
         return self.available and self.rtt_ms is not None
+
+    @property
+    def warn(self) -> str | None:
+        if self.blocked and not self.trouble:
+            return f"The manager can't reach port {self.port} on this machine. Allow it through its firewall."
+        return self.trouble
 
     def machine(self) -> planner.Machine:
         return self.hardware.to_machine(self.id, self.name, self.rtt_ms or 0.5)
@@ -93,10 +102,11 @@ class Lines:
         self.running: dict[int, Running] = {}
         self.model: Model | None = None
         self.error: str | None = None  # why the last attempt failed
-        self._last = int(time.time()) % 1_000_000 * 100  # so a number is not used twice across restarts
+        self._last = 0
         self._extra = 0
         self._failures: dict[str, int] = {}
         self._rest_until: dict[str, float] = {}
+        self._silent: dict[tuple[str, str], int] = {}
         self._planned = None  # what the last plan was made from
         self._changed = asyncio.Event()
 
@@ -205,6 +215,9 @@ class Lines:
             self._end(r, 0)
         except _Trouble as e:
             self._blame(r, e.station, str(e))
+        except Exception as e:
+            log.exception("line %s could not be built", r.id)
+            self._blame(r, lead, str(e) or type(e).__name__)
         else:
             r.state, r.progress, r.ready_at, self.error = "ready", 1.0, time.monotonic(), None
             self.desk.open(r.desk, r.model.slots)
@@ -216,6 +229,13 @@ class Lines:
             return await station.link.ask(question, timeout, **details)
         except RemoteError as e:
             raise _Trouble(station, str(e)) from e
+
+    def lost(self, station: Station) -> None:
+        """A machine is gone. Its lines end at once, so their chats can move."""
+        for r in list(self.running.values()):
+            if station in r.stations and r.state != "draining":
+                self._end(r, 0)
+        self.poke()
 
     def retrust(self) -> None:
         """Call this when a machine becomes trusted, or stops being so."""
@@ -229,6 +249,18 @@ class Lines:
         r = self.running.get(line_id)
         if r and r.state != "draining" and station in r.stations:
             self._blame(r, station, reason)
+
+    def peers(self, lead: Station, times: dict[str, float | None]) -> None:
+        """A lead reports how fast it reaches its helpers, with None for no answer."""
+        for helper_id, ms in times.items():
+            misses = self._silent[lead.id, helper_id] = 0 if ms is not None else self._silent.get((lead.id, helper_id), 0) + 1
+            if misses < 3:
+                continue
+            self._silent[lead.id, helper_id] = 0
+            for r in list(self.running.values()):
+                helper = next((s for s in r.stations[:-1] if s.id == helper_id), None)
+                if helper and r.stations[-1] is lead and r.state != "draining":
+                    self._blame(r, helper, f"{lead.name} can't reach port {helper.port} on this machine.")
 
     def _blame(self, r: Running, station: Station, reason: str) -> None:
         if r.ready_at and time.monotonic() - r.ready_at > STEADY:
