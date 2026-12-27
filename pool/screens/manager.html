@@ -63,6 +63,7 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:10px 0 0}
 dt{color:var(--soft);font-size:14px;align-self:baseline}dd{margin:0}
 .big{font:700 24px/1.2 "Inter Tight",Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.estimate{display:block}
 .tag{display:inline-block;border:2px solid var(--rule);border-radius:4px;padding:0 8px;font-size:13px;font-weight:600}
 .tag.warn{background:var(--coral);border-color:var(--coral);color:var(--coral-ink)}
 .tag.good{background:var(--btn);border-color:var(--btn);color:var(--btn-ink)}
@@ -308,7 +309,7 @@ function layout(s, width) {
   let y = 52;
   for (const line of s.lines) {
     labels.push({ key: "line" + line.id, x: 28, y: y + 16, text: "Line " + line.id + " · " + lineWords(line) });
-    const top = y + 30, gap = 6, room = width - 28 - gap * (line.stages.length - 1);
+    const top = y + 30, gap = 14, room = width - 28 - gap * (line.stages.length - 1);
     let x = 28;
     for (const stage of line.stages) {
       const part = share(line, stage), w = Math.max(room * part, 4), m = members.get(stage.member);
