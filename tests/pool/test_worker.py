@@ -59,6 +59,14 @@ class FakeEngines:
 @pytest.fixture
 def engines(monkeypatch):
     engines = FakeEngines()
+    engines.missing = set()  # helpers that do not answer
+
+    async def ping(links, address, port, id, count=3):
+        if id in engines.missing:
+            raise ConnectionError("no answer")
+        return 0.2
+
+    monkeypatch.setattr(worker.tunnel, "ping", ping)
     monkeypatch.setattr(worker, "Helper", engines.Helper)
     monkeypatch.setattr(worker, "Lead", engines.Lead)
     return engines
@@ -181,6 +189,15 @@ async def test_stop_line_ends_a_slow_start(machine, engines, forwards, step):
     with pytest.raises(EngineError, match="stopped while it was starting"):
         await starting
     await nothing_left(machine, engines, forwards)
+
+
+async def test_a_lead_names_the_helper_it_cannot_reach(machine, engines, forwards, monkeypatch):
+    monkeypatch.setattr(worker, "REACH_PAUSES", (0, 0))
+    engines.missing.add("h1")
+    assert await lead(machine) == {"unreachable": "h1"}
+    await nothing_left(machine, engines, forwards)
+    engines.missing.clear()
+    assert await lead(machine) == {"key": "secret"}  # the line's number is free again
 
 
 async def test_stop_line_ends_a_slow_helper_start(machine, engines, forwards):

@@ -14,6 +14,7 @@ from pool.hardware import Hardware
 from pool.planner import Line, Placement
 
 LOAD_TIMEOUT = 3600
+REACH_PAUSES = (0.5, 1, 0)  # seconds to wait after each try to reach a helper
 
 
 @dataclass(eq=False)
@@ -82,6 +83,10 @@ class Worker:
         info = await asyncio.to_thread(gguf.read_file, path)
         ports = []
         for h in helpers:
+            if not await self._reach(h):
+                await self.stop_line(duty.line)
+                return {"unreachable": h["id"]}
+        for h in helpers:
             forward = tunnel.Forward(self.links, h["address"], h["port"], h["id"], f"rpc.{duty.line}")
             duty.forwards.append(forward)
             ports.append(await forward.start())
@@ -98,6 +103,16 @@ class Worker:
         await duty.engine.wait_ready(LOAD_TIMEOUT, progress("Loading the model", 0.5, 0.5))
         self._watch(duty)
         return {"key": duty.engine.api_key}
+
+    async def _reach(self, helper: dict) -> bool:
+        """Whether this machine can talk to a helper. The manager cannot see that by itself."""
+        for pause in REACH_PAUSES:
+            try:
+                await tunnel.ping(self.links, helper["address"], helper["port"], helper["id"], count=1)
+                return True
+            except (OSError, asyncio.TimeoutError):
+                await asyncio.sleep(pause)
+        return False
 
     async def stop_line(self, line: int) -> None:
         duty = self.duties.get(line)
