@@ -589,9 +589,23 @@ def lead_args(
     if not on_cpu:
         devices += machine_devices
         counts += lead.layers
+        if line.spill and info.mixture:
+            args += ["--n-cpu-moe", str(line.spill)]
+        elif line.spill:
+            counts = _without_first(counts, line.spill)
     offloaded = sum(counts) + 1  # llama.cpp counts the output layer as one more, and offloads from the end
     counts[-1] += 1
     args += ["-dev", ",".join(devices), "-ts", ",".join(map(str, counts)), "-ngl", str(offloaded)]
     if on_cpu:
         args += ["-ot", "^output.*=CPU"]  # without the ^ it would move every attn_output too
     return args
+
+
+def _without_first(counts: list[int], layers: int) -> list[int]:
+    """Device counts once the first `layers` layers stay in system memory."""
+    left = []
+    for count in counts:
+        moved = min(count, layers)
+        layers -= moved
+        left.append(count - moved)
+    return left

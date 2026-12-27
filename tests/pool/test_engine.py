@@ -531,9 +531,10 @@ def test_every_plan_puts_every_layer_where_it_says():
         rest = iter(counts)
         helpers = [[next(rest) for _ in range(n)] for n in sizes]
         lead = list(rest)
-        spill = 0
+        mixture = rng.random() < 0.5
+        spill = rng.randint(0, layers - 1) if not helpers and not cpu_lead and rng.random() < 0.5 else 0
         devices = ["CPU"] if cpu_lead else [f"CUDA{i}" for i in range(lead_size)]
-        args = args_for(line_of(helpers, lead, spill), devices, model_info(layers))
+        args = args_for(line_of(helpers, lead, spill), devices, model_info(layers, mixture))
         rpc = iter(range(sum(sizes)))
         on_helpers = [name for h in helpers for count in h for name in [f"RPC{next(rpc)}"] * count]
         on_lead = [name for name, count in zip(devices, lead) for _ in range(count)]
@@ -541,7 +542,10 @@ def test_every_plan_puts_every_layer_where_it_says():
             want = on_lead + on_helpers + ["CPU"]
         else:
             want = on_helpers + on_lead + [devices[-1]]
-        assert placed(args, layers) == want, (helpers, lead, args)
+            if spill and not mixture:
+                want = ["CPU"] * spill + want[spill:]
+        assert placed(args, layers) == want, (helpers, lead, spill, mixture, args)
+        assert options(args).get("--n-cpu-moe") == (str(spill) if spill and mixture else None)
 
 
 def test_lead_args_refuse_a_line_that_does_not_match():
@@ -557,5 +561,5 @@ def test_every_flag_exists_in_llama_server(engine_dir):
     text = subprocess.run([engine_dir / "llama-server", "--help"], capture_output=True, text=True, timeout=30).stdout
     known = set(re.findall(r"(?<![\w-])--?[a-zA-Z][\w-]*", text))
     used = set(options(args_for(line_of([[6]], [6]), ["CPU"], model_info())))
-    used |= set(options(args_for(line_of([], [12]), ["CUDA0"], model_info())))
+    used |= set(options(args_for(line_of([], [12], spill=3), ["CUDA0"], model_info())))
     assert used <= known, used - known
