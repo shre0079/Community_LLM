@@ -349,25 +349,34 @@ class Agent:
     async def _fetch_model(self, model: dict, progress: Callable[[float], None]) -> Path:
         """A checked copy of the pool's model, from the manager and not from the internet."""
         sha, folder = model["sha256"], self.folder / "models"
-        if not (len(sha) == 64 and all(c in "0123456789abcdef" for c in sha)):
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
             raise ValueError("bad model name")
-        file = catalog.ModelFile("model", sha, "file.gguf", model["size"], sha, "", 0, "")
         path = folder / f"{sha}.gguf"
+        checked = self.settings.get("checked", {})  # files whose SHA-256 we have seen to be right, and their time of change
+        if path.exists() and checked.get(sha) == path.stat().st_mtime_ns:
+            catalog.mark_used(path)
+            return path
         self._make_room(path, model["size"])
-        shown = [-1.0]
+        file = catalog.ModelFile("model", sha, "file.gguf", model["size"], sha, "", 0, "")
+        shown = -1.0
 
         def seldom(done: float) -> None:
-            if done - shown[0] > 0.01:
-                shown[0] = done
+            nonlocal shown
+            if done - shown > 0.01:
+                shown = done
                 progress(done)
 
         for attempt in range(5):
             try:
-                return await catalog.download(self.session, file, path, seldom, self.manager_url)
+                await catalog.download(self.session, file, path, seldom, self.manager_url)
+                break
             except ConnectionError:
                 if attempt == 4:
                     raise
                 await asyncio.sleep(1)
+        kept = {name: at for name, at in checked.items() if (folder / f"{name}.gguf").exists()}
+        self._save(checked={**kept, sha: path.stat().st_mtime_ns})
+        return path
 
     def _make_room(self, path: Path, size: int) -> None:
         """Deletes the models used longest ago, and says so if the disk is still too full."""
