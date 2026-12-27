@@ -72,3 +72,35 @@ def test_short_prefix_asks_for_more(tiny, cut):
     with pytest.raises(NeedMore) as e:
         read_info(prefix, len(tiny))
     assert len(prefix) < e.value.bytes <= 14048
+
+
+def test_chat_memory_of_the_tiny_model(tiny):
+    assert read_info(tiny, len(tiny)).kv_per_token == (1024,) * 12
+
+
+def test_hybrid_model_has_no_chat_memory_where_there_is_no_attention():
+    tensors = [
+        tensor("blk.0.attn_k.weight", (64, 32)),
+        tensor("blk.0.attn_v.weight", (64, 48)),
+        tensor("blk.1.ssm_in.weight", (64, 64)),
+        tensor("blk.2.attn_k.weight", (64, 32)),
+        tensor("blk.2.attn_v.weight", (64, 48)),
+    ]
+    assert read_info(header(basics(layers=3), tensors), BIG).kv_per_token == (160, 0, 160)
+
+
+def test_fused_attention_is_sized_from_the_header():
+    values = basics() + [
+        u32("llama.attention.head_count", 8),
+        u32("llama.attention.head_count_kv", 2),
+        u32("llama.attention.key_length", 16),
+        u32("llama.attention.value_length", 24),
+    ]
+    data = header(values, [tensor("blk.0.attn_qkv.weight", (64, 64))])
+    assert read_info(data, BIG).kv_per_token == (2 * (16 + 24) * 2, 0)
+
+
+def test_head_sizes_default_from_the_width():
+    values = basics() + [u32("llama.attention.head_count", 8)]
+    data = header(values, [tensor("blk.1.attn_qkv.weight", (64, 64))])
+    assert read_info(data, BIG).kv_per_token == (0, 8 * (8 + 8) * 2)

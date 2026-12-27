@@ -138,6 +138,23 @@ def _integer(values: dict, key: str, default: int | None = None) -> int:
     return value
 
 
+def _chat_memory(values: dict, arch: str, tensors: dict, layer: int) -> int:
+    """Bytes of chat memory one token needs in this layer, at 16-bit precision."""
+    prefix = f"blk.{layer}."
+    keys, vals = tensors.get(prefix + "attn_k.weight"), tensors.get(prefix + "attn_v.weight")
+    if keys and vals:
+        return (keys.dims[-1] + vals.dims[-1]) * 2
+    if not any(name.startswith(prefix + "attn_") for name in tensors):
+        return 0
+    # Attention stored another way (fused or compressed): size it from the header.
+    heads = _integer(values, f"{arch}.attention.head_count", 0)
+    kv_heads = _integer(values, f"{arch}.attention.head_count_kv", heads)
+    per_head = _integer(values, f"{arch}.embedding_length") // max(heads, 1)
+    key = _integer(values, f"{arch}.attention.key_length", per_head)
+    value = _integer(values, f"{arch}.attention.value_length", per_head)
+    return kv_heads * (key + value) * 2
+
+
 def read_info(data: bytes, file_bytes: int) -> ModelInfo:
     """Parses the start of a model file. Raises NeedMore if it is too short, ValueError if damaged."""
     values, tensors = _header(_Reader(data, file_bytes), file_bytes)
@@ -174,7 +191,7 @@ def read_info(data: bytes, file_bytes: int) -> ModelInfo:
         expert_bytes=tuple(expert_bytes),
         input_bytes=input_bytes,
         output_bytes=output_bytes,
-        kv_per_token=(0,) * layers,
+        kv_per_token=tuple(_chat_memory(values, arch, tensors, i) for i in range(layers)),
         experts=_integer(values, f"{arch}.expert_count", 0),
         experts_used=_integer(values, f"{arch}.expert_used_count", 0),
         file_bytes=file_bytes,
