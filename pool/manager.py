@@ -23,7 +23,8 @@ from pool.store import Store
 log = logging.getLogger("pool")
 KEEP_CHATS = 24 * 3600
 KEEP_MODELS = 2
-CERTIFICATE_HOURS = 7 * 24  # renewed every day
+CERTIFICATE_HOURS = 7 * 24
+RENEW_BELOW = 6 * 24 * 3600  # seconds left
 
 
 async def _keep_going(work: Callable[[], Awaitable]) -> None:
@@ -102,15 +103,14 @@ class Manager:
             self.store.close()
 
     async def _keep_house(self) -> None:
-        hours = 0
         while True:
             self.store.purge(KEEP_CHATS)
-            await asyncio.sleep(3600)
-            hours += 1
-            if hours % 24 == 0:
+            # Looked at often, because this computer may have slept through the last days.
+            if ca.expires_in(self._certificate.read_bytes()) < RENEW_BELOW:
                 self._renew()
                 for context in self.contexts:
                     context.load_cert_chain(self._certificate, self._key)
+            await asyncio.sleep(60)
 
     # Machines
 
