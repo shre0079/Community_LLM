@@ -3,6 +3,8 @@ import contextlib
 import os
 import socket
 import ssl
+import statistics
+import time
 
 import pytest
 
@@ -318,3 +320,43 @@ async def test_closing_a_forward_ends_its_connections_and_port(pool):
         assert await closed(reader)
         with pytest.raises(ConnectionError):
             await asyncio.open_connection("127.0.0.1", port)
+
+
+async def test_one_token_crosses_quickly(pool):
+    """Every generated token carries about 8 KB across this link."""
+    sockets = []
+
+    async def note(reader, writer):
+        sockets.append(writer.get_extra_info("socket"))
+        await echo(reader, writer)
+
+    data = os.urandom(8192)
+    async with forwarded(pool, note) as (_, _, port):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        times = []
+        for _ in range(300):
+            start = time.perf_counter()
+            writer.write(data)
+            await reader.readexactly(len(data))
+            times.append((time.perf_counter() - start) * 1000)
+        writer.close()
+    median = statistics.median(times)
+    print(f"\n8 KB round trip through the tunnel: median {median:.3f} ms")
+    assert median < 2
+
+
+async def test_every_socket_sends_small_pieces_at_once(pool, monkeypatch):
+    marked = []
+    original = tunnel._no_delay
+
+    def record(writer):
+        original(writer)
+        marked.append(writer.get_extra_info("socket").getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+
+    monkeypatch.setattr(tunnel, "_no_delay", record)
+    async with forwarded(pool, echo) as (_, _, port):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        await send(writer, b"x")
+        await reader.readexactly(1)
+        writer.close()
+    assert len(marked) == 4 and all(marked)
