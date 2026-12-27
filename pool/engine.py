@@ -238,6 +238,7 @@ def _environment(bin_dir: Path, extra: dict[str, str] | None = None) -> dict[str
         env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
     else:
         env["LD_LIBRARY_PATH"] = str(bin_dir)
+    env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"  # so CUDA0 is nvidia-smi's first card
     return env | (extra or {})
 
 

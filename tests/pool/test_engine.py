@@ -313,6 +313,7 @@ def test_children_do_not_get_our_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
     env = engine._environment(tmp_path, {"A": "b"})
     assert "MY_SECRET" not in env and env["CUDA_VISIBLE_DEVICES"] == "1" and env["A"] == "b"
+    assert env["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
 
 
 def gone(pid: int) -> bool:
