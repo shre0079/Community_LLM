@@ -360,3 +360,48 @@ async def test_every_socket_sends_small_pieces_at_once(pool, monkeypatch):
         await reader.readexactly(1)
         writer.close()
     assert len(marked) == 4 and all(marked)
+
+
+async def test_dropping_a_member_cuts_only_their_live_connections(pool):
+    async with listening(echo) as address, peer(pool, {"echo": address, "ping": True}, ("abc", "xyz")) as (server, port):
+        async def connect(member, service):
+            return await tunnel.open_service(pool.client_ctx(member), "127.0.0.1", port, "box", service)
+
+        gone = [await connect("abc", "echo"), await connect("abc", "echo"), await connect("abc", "ping")]
+        reader, writer = await connect("xyz", "echo")
+        server.drop("abc")
+        for r, w in gone:
+            assert await closed(r)
+            w.close()
+        await send(writer, b"still")
+        assert await reader.readexactly(5) == b"still"
+        writer.close()
+
+
+async def test_dropping_reaches_through_a_forward(pool):
+    ended = asyncio.Event()
+
+    async def service(reader, writer):
+        with contextlib.suppress(ConnectionError):
+            writer.write(await reader.readexactly(1))
+            await reader.read()
+        ended.set()
+
+    async with forwarded(pool, service) as (server, _, port):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        await send(writer, b"x")
+        await reader.readexactly(1)
+        server.drop("abc")
+        assert await closed(reader)
+        await asyncio.wait_for(ended.wait(), 5)
+        writer.close()
+
+
+async def test_closing_the_server_cuts_everything(pool):
+    async with listening(echo) as address, peer(pool, {"echo": address}) as (server, port):
+        reader, writer = await tunnel.open_service(pool.client_ctx(), "127.0.0.1", port, "box", "echo")
+        await server.close()
+        assert await closed(reader)
+        writer.close()
+        with pytest.raises(ConnectionError):
+            await tunnel.open_service(pool.client_ctx(), "127.0.0.1", port, "box", "echo")

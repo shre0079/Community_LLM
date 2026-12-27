@@ -67,6 +67,7 @@ class PeerServer:
         self._ctx, self._resolve = ctx, resolve
         self._server: asyncio.Server | None = None
         self._live: dict[asyncio.Task, list[asyncio.StreamWriter]] = {}
+        self._members: dict[asyncio.Task, str | None] = {}
         self._closed = False
 
     async def start(self, host: str = "0.0.0.0", port: int = 0) -> int:
@@ -81,6 +82,12 @@ class PeerServer:
             self._server.close()
         await _stop(self._live)
 
+    def drop(self, member_id: str) -> None:
+        """Cuts that member's connections now. resolve must also refuse them from here on."""
+        for task, member in self._members.items():
+            if member == member_id:
+                _cut(task, self._live[task])
+
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
         writers = self._live[task] = [writer]
@@ -89,7 +96,7 @@ class PeerServer:
                 return
             _no_delay(writer)
             line = await asyncio.wait_for(_read_line(reader), HANDSHAKE_TIMEOUT)
-            member_id = ca.peer_id(writer.get_extra_info("ssl_object"))
+            member_id = self._members[task] = ca.peer_id(writer.get_extra_info("ssl_object"))
             found = re.fullmatch(rb"POOL1 ([\w.:-]+)\n", line)
             service = found[1].decode() if found else ""
             address = self._resolve(member_id, service) if member_id and service else None
@@ -106,6 +113,7 @@ class PeerServer:
             pass
         finally:
             del self._live[task]
+            self._members.pop(task, None)
             for each in writers:
                 each.close()
 
@@ -124,13 +132,17 @@ async def _echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
         await writer.drain()
 
 
+def _cut(task: asyncio.Task, writers: list[asyncio.StreamWriter]) -> None:
+    for writer in writers:
+        writer.transport.abort()
+    task.cancel()
+
+
 async def _stop(live: dict[asyncio.Task, list[asyncio.StreamWriter]]) -> None:
     """Cuts connections at once, without waiting for unsent data."""
     tasks = list(live)
     for task in tasks:
-        for writer in live[task]:
-            writer.transport.abort()
-        task.cancel()
+        _cut(task, live[task])
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
