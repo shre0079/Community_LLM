@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 
 from pool import ca
+from pool.gate import Gate
 
 HANDSHAKE_TIMEOUT = 10.0
 HANDSHAKE_LIMIT = 256
@@ -64,22 +65,21 @@ class PeerServer:
     """Lets certificate holders reach the local services that resolve(member_id, service) names."""
 
     def __init__(self, ctx: ssl.SSLContext, resolve: Callable[[str, str], tuple[str, int] | None]):
-        self._ctx, self._resolve = ctx, resolve
-        self._server: asyncio.Server | None = None
+        self._resolve = resolve
+        self._gate = Gate(ctx, self._protocol)
         self._live: dict[asyncio.Task, list[asyncio.StreamWriter]] = {}
         self._members: dict[asyncio.Task, str | None] = {}
         self._closed = False
 
     async def start(self, host: str = "0.0.0.0", port: int = 0) -> int:
-        self._server = await asyncio.start_server(
-            self._serve, host, port, ssl=self._ctx, limit=CHUNK, ssl_handshake_timeout=HANDSHAKE_TIMEOUT
-        )
-        return self._server.sockets[0].getsockname()[1]
+        return await self._gate.start(host, port)
+
+    def _protocol(self) -> asyncio.StreamReaderProtocol:
+        return asyncio.StreamReaderProtocol(asyncio.StreamReader(limit=CHUNK), self._serve)
 
     async def close(self) -> None:
         self._closed = True
-        if self._server:
-            self._server.close()
+        await self._gate.close()
         await _stop(self._live)
 
     def drop(self, member_id: str) -> None:

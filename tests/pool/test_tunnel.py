@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from pool import ca, tunnel
+from pool import ca, gate, tunnel
 
 
 class Pool:
@@ -176,6 +176,7 @@ async def test_bad_first_line_is_refused(pool, line):
 @pytest.mark.parametrize("tls", [False, True])
 async def test_slow_handshake_is_cut_off(pool, monkeypatch, tls):
     monkeypatch.setattr(tunnel, "HANDSHAKE_TIMEOUT", 0.3)
+    monkeypatch.setattr(gate, "HANDSHAKE_TIME", 0.3)
     async with peer(pool, {}) as (_, port):
         reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl=pool.client_ctx() if tls else None)
         if tls:
