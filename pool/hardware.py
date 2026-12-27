@@ -2,6 +2,7 @@
 import asyncio
 import json
 import math
+import os
 import platform
 import re
 import shutil
@@ -288,3 +289,19 @@ async def detect(bin_dir: Path, local_ip: str | None = None) -> Hardware:
     """Looks at this computer. `local_ip` is the address it reaches the pool from, if known."""
     gpus = devices_from(await engine.list_devices(bin_dir))
     return await asyncio.to_thread(_look, Path(bin_dir), gpus, local_ip)
+
+
+def quick_status(hw: Hardware) -> dict:
+    """Free memory and power now, cheaply enough to ask every couple of seconds."""
+    ram = psutil.virtual_memory().available
+    free = {d.name: min(ram, d.total) if hw.shared else d.free for d in hw.devices}
+    cuda = [d for d in hw.devices if d.kind == "cuda"]
+    if cuda:
+        cards = _nvidia_cards()
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
+        order = [int(v) for v in visible.split(",") if v.strip().isdigit()] or range(len(cards))
+        for device in cuda:
+            index = int(device.name.removeprefix("CUDA"))
+            if index < len(order) and order[index] < len(cards) and cards[order[index]][2] is not None:
+                free[device.name] = cards[order[index]][2]
+    return {"free": free, "ram_free": ram, "plugged": _plugged()}
