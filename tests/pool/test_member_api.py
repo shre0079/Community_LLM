@@ -341,6 +341,13 @@ async def test_a_tool_reply_that_is_cut_off_does_not_pass_as_whole(rig):
             await answer.read()
 
 
+@pytest.mark.parametrize("more", [{}, {"stream": True}, {"tools": [{}]}])
+async def test_before_the_first_contact_with_the_manager_the_answer_is_in_words(rig, more):
+    rig.agent.session = None
+    async with rig.post(ask(**more)) as answer:
+        assert answer.status == 503 and "manager" in (await answer.json())["error"]
+
+
 async def test_a_waiting_tool_request_is_kept_awake_and_can_still_fail(rig):
     rig.manager.before, rig.manager.problem = [{"wait": True}, {"wait": True}], "No machine came back."
     async with rig.post(ask(tools=[{}])) as answer:  # a plain answer can still carry the right status

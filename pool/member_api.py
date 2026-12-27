@@ -61,6 +61,8 @@ async def replies(agent: "Agent", body: dict, path: str = "/chat") -> AsyncItera
     """The manager's events for one reply. If the connection breaks, asks for the rest once it is back."""
     ask, chat, seen, lost_since = body, None, 0, None
     while True:
+        if not agent.session:  # this app has just started and the manager has not answered yet
+            raise Problem(NO_MANAGER, 503)
         try:
             async with agent.session.post(
                 agent.manager_url + path, json=ask, allow_redirects=False,
