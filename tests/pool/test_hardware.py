@@ -95,7 +95,7 @@ def test_a_card_seen_twice_is_kept_once():
 
 def computer(*gpus: tuple[str, str, int], shared: bool = False, ram: int = 32 * GiB - (500 << 20)) -> hardware.Hardware:
     """gpus: (description, kind, MiB of memory)."""
-    devices = [Device(f"G{i}", kind, mib << 20, mib << 20, 100) for i, (_, kind, mib) in enumerate(gpus)]
+    devices = [Device(f"{'MTL' if kind == 'metal' else kind.upper()}{i}", kind, mib << 20, mib << 20, 100) for i, (_, kind, mib) in enumerate(gpus)]
     return hardware.Hardware("Linux", "test cpu", ram, ram // 2, 50, shared, devices or [Device("CPU", "cpu", ram, ram // 2, 50)],
                              "wired", 1000, None, 10**11, [about for about, _, _ in gpus])
 
@@ -288,7 +288,6 @@ async def test_detect_on_a_mac(monkeypatch, tmp_path):
 
 def test_quick_status_reads_nvidia_cards_from_nvidia_smi(monkeypatch):
     hw = computer(("NVIDIA GeForce RTX 3090", "cuda", 24564), ("NVIDIA GeForce RTX 3060", "cuda", 12288))
-    hw.devices = [Device(f"CUDA{i}", d.kind, d.total, d.free, d.bandwidth) for i, d in enumerate(hw.devices)]
     fake_program(monkeypatch, {"nvidia-smi": "A, 24564, 1000, 580.1\nB, 12288, 2000, 580.1\n"})
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     assert hardware.quick_status(hw)["free"] == {"CUDA0": 1000 << 20, "CUDA1": 2000 << 20}
@@ -299,11 +298,11 @@ def test_quick_status_reads_nvidia_cards_from_nvidia_smi(monkeypatch):
 def test_quick_status_keeps_what_was_known_if_nvidia_smi_fails(monkeypatch):
     hw = computer(("NVIDIA GeForce RTX 3090", "cuda", 24564))
     fake_program(monkeypatch, {})
-    assert hardware.quick_status(hw)["free"] == {"G0": hw.devices[0].free}
+    assert hardware.quick_status(hw)["free"] == {"CUDA0": hw.devices[0].free}
 
 
 def test_quick_status_of_shared_memory_follows_free_memory(monkeypatch):
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=5 * GiB))
     monkeypatch.setattr(psutil, "sensors_battery", lambda: SimpleNamespace(power_plugged=False), raising=False)
     status = hardware.quick_status(computer(("Apple M3 Pro", "metal", 27648), shared=True))
-    assert status == {"free": {"G0": 5 * GiB}, "ram_free": 5 * GiB, "plugged": False}
+    assert status == {"free": {"MTL0": 5 * GiB}, "ram_free": 5 * GiB, "plugged": False}
