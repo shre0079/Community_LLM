@@ -231,6 +231,7 @@ _KEEP_ENV = (
     "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "TMPDIR",
     "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "LANG", "XDG_RUNTIME_DIR",
     "CUDA_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES", "VK_DRIVER_FILES", "VK_ICD_FILENAMES",
+    "LLAMA_ARG_THREADS",  # llama.cpp's own setting, for a computer that must keep some cores free
 )
 
 
