@@ -273,3 +273,20 @@ def test_purge_deletes_only_chats_left_alone_long_enough(db, tmp_path, clock):
     assert db.chat("busy") and db.chat("new")
     with contextlib.closing(sqlite3.connect(tmp_path / "pool.db")) as other:
         assert other.execute("SELECT COUNT(*) FROM pieces WHERE chat_id='old'").fetchone() == (0,)
+
+
+def test_chat_settings_are_kept_and_unreadable(tmp_path):
+    db = store.Store(tmp_path)
+    db.chat_start("c1", "abc", [1], {"stop": ["marmalade"]})
+    assert db.chat("c1").request == {"stop": ["marmalade"]}
+    assert not any(b"marmalade" in f.read_bytes() for f in tmp_path.iterdir())
+
+
+def test_the_end_of_a_chat_can_be_taken_back(tmp_path):
+    db = store.Store(tmp_path)
+    db.chat_start("c1", "abc", [1])
+    for n, word in enumerate("abc"):
+        db.chat_append("c1", [n], word)
+    db.chat_keep("c1", 1)
+    db.chat_append("c1", [-1, -1], "x")
+    assert db.chat("c1").pieces == [([0], "a"), ([-1, -1], "x")]

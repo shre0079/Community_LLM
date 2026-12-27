@@ -46,15 +46,16 @@ class ChatRecord:
     prompt: list[int]
     pieces: list[tuple[list[int], str]]
     finished: str | None
+    request: dict
 
 
 def _pack(tokens: list[int], text: str = "") -> bytes:
-    return struct.pack(f"<{len(tokens) + 1}I", len(tokens), *tokens) + text.encode("utf-8", "surrogatepass")
+    return struct.pack(f"<{len(tokens) + 1}i", len(tokens), *tokens) + text.encode("utf-8", "surrogatepass")
 
 
 def _unpack(data: bytes) -> tuple[list[int], str]:
-    (count,) = struct.unpack_from("<I", data)
-    tokens = list(struct.unpack_from(f"<{count}I", data, 4))
+    (count,) = struct.unpack_from("<i", data)
+    tokens = list(struct.unpack_from(f"<{count}i", data, 4))
     return tokens, data[4 + 4 * count:].decode("utf-8", "surrogatepass")
 
 
@@ -169,8 +170,9 @@ class Store:
     def put(self, key: str, value) -> None:
         self._db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
 
-    def chat_start(self, chat_id: str, member_id: str, prompt: list[int]) -> None:
-        sealed = self._vault.seal(_pack(prompt), _belongs_to(chat_id, -1))
+    def chat_start(self, chat_id: str, member_id: str, prompt: list[int], request: dict | None = None) -> None:
+        """`request` holds the settings needed to go on with the chat later."""
+        sealed = self._vault.seal(_pack(prompt, json.dumps(request or {})), _belongs_to(chat_id, -1))
         try:
             self._db.execute(
                 "INSERT INTO chats VALUES (?,?,?,?,NULL)", (chat_id, member_id, self._clock(), sealed)
@@ -186,6 +188,10 @@ class Store:
             (n,) = self._db.execute("SELECT IFNULL(MAX(n)+1, 0) FROM pieces WHERE chat_id=?", (chat_id,)).fetchone()
             sealed = self._vault.seal(_pack(tokens, text), _belongs_to(chat_id, n))
             self._db.execute("INSERT INTO pieces VALUES (?,?,?)", (chat_id, n, sealed))
+
+    def chat_keep(self, chat_id: str, pieces: int) -> None:
+        """Forgets all but the first `pieces` pieces."""
+        self._db.execute("DELETE FROM pieces WHERE chat_id=? AND n>=?", (chat_id, pieces))
 
     def chat_finish(self, chat_id: str, reason: str) -> None:
         self._chat_change(chat_id, "finished=?, updated=?", reason, self._clock())
@@ -206,7 +212,8 @@ class Store:
         if [n for n, _ in rows] != list(range(len(rows))):
             raise ValueError("pieces of this chat are missing")
         pieces = [self._opened(data, chat_id, n) for n, data in rows]
-        return ChatRecord(chat_id, row[0], self._opened(row[1], chat_id, -1)[0], pieces, row[2])
+        prompt, request = self._opened(row[1], chat_id, -1)
+        return ChatRecord(chat_id, row[0], prompt, pieces, row[2], json.loads(request))
 
     def purge(self, max_age_s: float) -> int:
         """Deletes chats not written to for that long. Returns how many."""
