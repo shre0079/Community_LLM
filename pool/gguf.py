@@ -58,6 +58,12 @@ class _Reader:
         self.pos = end
         return start
 
+    def fits(self, count: int, smallest: int) -> int:
+        """Refuses a count of items that the file has no room for, before looping over it."""
+        if count * smallest > self.limit - self.pos:
+            raise ValueError("damaged model file: impossible item count")
+        return count
+
     def number(self, fmt: str):
         return struct.unpack_from(fmt, self.data, self.skip(struct.calcsize(fmt)))[0]
 
@@ -77,7 +83,7 @@ def _value(r: _Reader, kind: int):
         raise ValueError(f"damaged model file: unknown value type {kind}")
     item, count = r.number("<I"), r.number("<Q")
     if item == STRING:
-        for _ in range(count):
+        for _ in range(r.fits(count, 8)):
             r.skip(r.number("<Q"))
     elif item in SCALARS:
         r.skip(count * struct.calcsize(SCALARS[item]))
@@ -124,6 +130,8 @@ def _header(r: _Reader, file_bytes: int) -> tuple[dict, dict[str, _Tensor]]:
     if r.number("<I") not in (2, 3):
         raise ValueError("unsupported GGUF version")
     n_tensors, n_values = r.number("<Q"), r.number("<Q")
+    r.fits(n_values, 13)
+    r.fits(n_tensors, 32)
     values = {}
     for _ in range(n_values):
         key = r.string()

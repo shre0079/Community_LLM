@@ -1,4 +1,6 @@
 import struct
+import time
+import tracemalloc
 
 import pytest
 
@@ -104,3 +106,66 @@ def test_head_sizes_default_from_the_width():
     values = basics() + [u32("llama.attention.head_count", 8)]
     data = header(values, [tensor("blk.1.attn_qkv.weight", (64, 64))])
     assert read_info(data, BIG).kv_per_token == (0, 8 * (8 + 8) * 2)
+
+
+def refuses(data: bytes, file_bytes: int = BIG) -> None:
+    tracemalloc.start()
+    started = time.perf_counter()
+    try:
+        with pytest.raises(ValueError):
+            read_info(data, file_bytes)
+    finally:
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    assert time.perf_counter() - started < 1
+    assert peak < 5_000_000
+
+
+def raw(n_tensors: int, n_values: int, rest: bytes = b"") -> bytes:
+    return b"GGUF" + struct.pack("<IQQ", 3, n_tensors, n_values) + rest
+
+
+HUGE = 2**63
+ARRAY_KEY = text("k") + struct.pack("<I", 9)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"GGML" + bytes(100),
+        b"\x7fELF" + bytes(100),
+        header(basics(), [], version=1),
+        header(basics(), [], version=99),
+        raw(0, HUGE, bytes(64)),
+        raw(HUGE, 0, bytes(64)),
+        raw(0, 1, struct.pack("<Q", HUGE)),
+        raw(0, 1, text("k") + struct.pack("<IQ", 8, HUGE)),
+        raw(0, 1, ARRAY_KEY + struct.pack("<IQ", 4, HUGE)),
+        raw(0, 1, ARRAY_KEY + struct.pack("<IQ", 8, HUGE)),
+        raw(0, 1, ARRAY_KEY + struct.pack("<IQ", 9, 1) * 50),
+        raw(0, 1, text("k") + struct.pack("<I", 77)),
+        raw(0, 1, ARRAY_KEY + struct.pack("<IQ", 77, 1)),
+        header(basics(), [text("t") + struct.pack("<I", 9)]),
+        header(basics(), [tensor("t", (HUGE, HUGE, HUGE, HUGE))]),
+        header(basics(), [tensor("t", (10**6, 10**6))]),
+        header(basics(), [tensor("t", (8,), offset=HUGE)]),
+        header(basics(), [tensor("t", (8,), kind=4000)]),
+        header(basics(layers=10**9), []),
+        header(basics(layers=0), []),
+        header([], []),
+        header([u32("general.architecture", 3)], []),
+        header([string("general.architecture", "llama")], []),
+        header(basics()[:2] + [string("llama.embedding_length", "wide")], []),
+    ],
+)
+def test_hostile_files_are_refused_quickly(data):
+    refuses(data)
+
+
+def test_a_count_that_cannot_fit_is_refused_even_from_a_short_prefix():
+    refuses(raw(0, 1, ARRAY_KEY + struct.pack("<IQ", 8, 10**8)), file_bytes=10**6)
+    refuses(raw(0, 10**7), file_bytes=10**6)
+
+
+def test_header_may_not_run_past_the_file(tiny):
+    refuses(tiny[:5000], file_bytes=5000)
