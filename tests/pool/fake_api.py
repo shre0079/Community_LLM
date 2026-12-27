@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import secrets
 import sys
 import threading
@@ -212,6 +213,48 @@ class Member(Fake):
     def __init__(self) -> None:
         super().__init__("member")
         self.state = member_state()
+        # One script per chat request, then the last one repeats. See `chat` for the steps.
+        self.replies: list[list[tuple]] = [[("say", "Hello "), ("say", "there.")]]
+        self.stopped = threading.Event()  # set when the page hangs up in the middle of a reply
+
+    def routes(self) -> list:
+        return [web.post("/v1/chat/completions", self.chat)]
+
+    async def post(self, request: web.Request) -> web.StreamResponse:
+        if request.path == "/v1/chat/completions":
+            return await self.chat(request)
+        return await super().post(request)
+
+    async def chat(self, request: web.Request) -> web.StreamResponse:
+        """Steps: ("say", text), ("think", text), ("wait", seconds), ("comment", text), ("cut",),
+        ("refuse", words). Unless cut, the stream ends with [DONE]."""
+        self.posts.append((request.path, await request.json(), dict(request.headers)))
+        script = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if script[0][0] == "refuse":
+            return web.json_response({"error": {"message": script[0][1]}}, status=503)
+        answer = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await answer.prepare(request)
+
+        async def data(delta: dict) -> None:
+            await answer.write(f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n".encode())
+
+        for kind, *value in script:
+            if kind == "say":
+                await data({"content": value[0]})
+            elif kind == "think":
+                await data({"reasoning_content": value[0]})
+            elif kind == "comment":
+                await answer.write(f": {value[0]}\n\n".encode())
+            elif kind == "wait":
+                for _ in range(int(value[0] / 0.05)):
+                    if request.transport is None or request.transport.is_closing():
+                        self.stopped.set()
+                        return answer
+                    await asyncio.sleep(0.05)
+            elif kind == "cut":
+                return answer
+        await answer.write(b"data: [DONE]\n\n")
+        return answer
 
     async def act(self, request: web.Request, path: str, body: dict) -> web.StreamResponse:
         if path == "/api/share":

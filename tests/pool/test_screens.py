@@ -476,3 +476,50 @@ def test_member_status_strip_and_sharing_switch(page, pool_member):
     expect(strip).to_contain_text("ready as a spare")
     assert pool_member.called("/api/share") == [{"on": False}, {"on": True}]
     assert pool_member.posts[0][2]["X-Pool"] == "1"
+
+
+def say(page, text):
+    page.get_by_label("Your message").fill(text)
+    page.get_by_label("Your message").press("Enter")
+
+
+def test_chat_streams_the_reply_and_sends_the_history(page, pool_member):
+    pool_member.replies = [[("say", "Hel"), ("wait", 0.5), ("say", "lo.")], [("say", "Again.")]]
+    open_member(page, pool_member)
+    say(page, "Hi")
+    reply = page.locator(".msg.assistant .answer")
+    expect(reply).to_have_text("Hel")
+    expect(reply).to_have_text("Hello.")
+    expect(page.locator("#announce")).to_have_text("Reply finished")
+    expect(page.get_by_label("Your message")).to_have_value("")
+    page.get_by_label("Your message").fill("More")
+    page.get_by_role("button", name="Send").click()
+    expect(reply.nth(1)).to_have_text("Again.")
+    sent = pool_member.called("/v1/chat/completions")[1]
+    assert sent["stream"] is True
+    assert sent["messages"] == [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello."},
+                                {"role": "user", "content": "More"}]
+
+
+def test_chat_says_when_a_reply_fails_and_gives_the_question_back(page, pool_member):
+    page.allowed_errors.append("503")
+    pool_member.replies = [[("refuse", "No line is ready yet")], [("say", "Half"), ("cut",)]]
+    open_member(page, pool_member)
+    say(page, "Hi")
+    expect(page.locator(".msg.assistant .note")).to_have_text("No line is ready yet")
+    expect(page.get_by_label("Your message")).to_have_value("Hi")
+    page.get_by_role("button", name="Send").click()
+    expect(page.locator(".msg.assistant .note").nth(1)).to_have_text("The reply was cut off.")
+    assert pool_member.called("/v1/chat/completions")[1]["messages"] == [{"role": "user", "content": "Hi"}]
+
+
+def test_chat_waits_for_a_model_and_keeps_what_was_typed(page, pool_member):
+    pool_member.state["model"] = None
+    open_member(page, pool_member)
+    expect(page.get_by_text("The manager hasn't chosen a model yet")).to_be_visible()
+    expect(page.get_by_role("button", name="Send")).to_be_disabled()
+    page.get_by_label("Your message").fill("half typed")
+    pool_member.state["manager_online"] = False
+    expect(page.locator("#chat")).to_be_hidden()
+    pool_member.state["manager_online"] = True
+    expect(page.get_by_label("Your message")).to_have_value("half typed")
