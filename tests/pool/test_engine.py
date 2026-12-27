@@ -243,3 +243,27 @@ async def test_install_of_the_official_archive_runs(releases, tmp_path):
     assert any(p.is_symlink() for p in folder.iterdir())
     out = subprocess.run([folder / "llama-server", "--version"], capture_output=True, text=True, timeout=30, env={})
     assert out.returncode == 0 and "13729" in out.stdout + out.stderr
+
+
+def test_parse_devices():
+    text = """load_backend: loaded CUDA backend from /x/libggml-cuda.so
+Available devices:
+  CUDA0: NVIDIA GeForce RTX 5090 (32109 MiB, 31588 MiB free)
+  MTL0: Apple M3 Pro (27648 MiB, 27647 MiB free)
+  Vulkan1: AMD Radeon Graphics (RADV RENOIR) (15000 MiB, 14000 MiB free)
+"""
+    assert engine.parse_devices(text) == [
+        ("CUDA0", "NVIDIA GeForce RTX 5090", 32109 << 20, 31588 << 20),
+        ("MTL0", "Apple M3 Pro", 27648 << 20, 27647 << 20),
+        ("Vulkan1", "AMD Radeon Graphics (RADV RENOIR)", 15000 << 20, 14000 << 20),
+    ]
+    assert engine.parse_devices("Available devices:\n  (none)\n") == []
+
+
+async def test_list_devices_of_the_real_program(engine_dir):
+    assert await engine.list_devices(engine_dir) == []
+
+
+async def test_list_devices_says_what_is_missing(tmp_path):
+    with pytest.raises(engine.EngineError, match="llama-server"):
+        await engine.list_devices(tmp_path)

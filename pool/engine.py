@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import os
 import posixpath
+import re
 import shutil
 import tarfile
 import zipfile
@@ -208,3 +209,47 @@ def _link(links: list[tuple[Path, str]], out: Path) -> None:
     for path, target in links:
         if not path.resolve().is_relative_to(real):
             raise _unsafe(f"{path.name} -> {target}")
+
+
+# Passed on to the engine programs; everything else in our environment stays with us.
+_KEEP_ENV = (
+    "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "TMPDIR",
+    "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "LANG", "XDG_RUNTIME_DIR",
+    "CUDA_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES", "VK_DRIVER_FILES", "VK_ICD_FILENAMES",
+)
+
+
+def _environment(bin_dir: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {k: os.environ[k] for k in _KEEP_ENV if k in os.environ}
+    if os.name == "nt":
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    else:
+        env["LD_LIBRARY_PATH"] = str(bin_dir)
+    return env | (extra or {})
+
+
+def parse_devices(text: str) -> list[tuple[str, str, int, int]]:
+    """(name, description, total bytes, free bytes) from `llama-server --list-devices`."""
+    found = re.findall(r"^\s+(\S+): (.*) \((\d+) MiB, (\d+) MiB free\)\s*$", text, re.MULTILINE)
+    return [(name, about, int(total) << 20, int(free) << 20) for name, about, total, free in found]
+
+
+async def list_devices(bin_dir: Path) -> list[tuple[str, str, int, int]]:
+    """The GPUs llama.cpp can use on this computer."""
+    program = Path(bin_dir) / _program("llama-server")
+    try:
+        process = await asyncio.create_subprocess_exec(
+            str(program), "--list-devices", env=_environment(bin_dir),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+    except OSError as e:
+        raise EngineError(f"Could not run llama-server: {e}") from e
+    try:
+        out, _ = await asyncio.wait_for(process.communicate(), 60)
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.wait()
+        raise EngineError("llama-server took too long to list the GPUs.") from None
+    if process.returncode:
+        raise EngineError(f"llama-server could not list the GPUs (exit code {process.returncode}).")
+    return parse_devices(out.decode(errors="replace"))
