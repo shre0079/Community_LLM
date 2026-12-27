@@ -38,7 +38,7 @@ class Gate:
     def __init__(self, context: ssl.SSLContext, protocol: Callable[[], asyncio.BaseProtocol]):
         self._context, self._protocol = context, protocol
         self._most = room_for_connections()
-        self._open: dict[asyncio.Transport, tuple[str, float]] = {}
+        self._open: dict[socket.socket, tuple[asyncio.Transport, str, float]] = {}  # with its address and start
         self._entering: Counter[str] = Counter()
         self._tasks: set[asyncio.Task] = set()
         self._socket: socket.socket | None = None
@@ -65,8 +65,9 @@ class Gate:
         for task in list(self._tasks):
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
-        self._socket.close()
-        for transport in self._open:
+        if self._socket:
+            self._socket.close()
+        for transport, _, _ in self._open.values():
             transport.close()
 
     def _keep(self, work) -> None:
@@ -85,7 +86,7 @@ class Gate:
                 continue
             who = address[0]
             self._forget_closed()
-            here = self._entering[who] + sum(a == who for a, _ in self._open.values())
+            here = self._entering[who] + sum(address == who for _, address, _ in self._open.values())
             if here >= PER_ADDRESS or len(self._open) + self._entering.total() >= self._most:
                 connection.close()
                 continue
@@ -98,7 +99,7 @@ class Gate:
             transport, _ = await asyncio.get_running_loop().connect_accepted_socket(
                 self._protocol, connection, ssl=self._context, ssl_handshake_timeout=HANDSHAKE_TIME
             )
-            self._open[transport] = who, time.monotonic()
+            self._open[connection] = transport, who, time.monotonic()
         except (OSError, asyncio.TimeoutError):  # not our kind of visitor
             connection.close()
         finally:
@@ -107,14 +108,15 @@ class Gate:
                 del self._entering[who]
 
     def _forget_closed(self) -> None:
-        for transport in [t for t in self._open if t.is_closing()]:
-            del self._open[transport]
+        # The socket knows best. Python 3.10's encrypted transports do not say that they have ended.
+        for connection in [c for c in self._open if c.fileno() < 0]:
+            del self._open[connection]
 
     async def _tidy(self) -> None:
         """Ends connections of strangers who stay too long."""
         while True:
             await asyncio.sleep(STRANGER_TIME / 10)
             self._forget_closed()
-            for transport, (_, since) in list(self._open.items()):
+            for transport, _, since in list(self._open.values()):
                 if time.monotonic() - since > STRANGER_TIME and not ca.peer_id(transport.get_extra_info("ssl_object")):
                     transport.abort()
