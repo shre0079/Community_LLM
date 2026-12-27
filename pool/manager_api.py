@@ -97,7 +97,7 @@ def _settings(given) -> tuple[int, int]:
     """Chat length and chats at once."""
     try:
         ctx, slots = int(given.get("ctx", 32768)), int(given.get("slots", 2))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise Problem("Chat length and chats at once must be whole numbers.") from None
     if not 512 <= ctx <= 1_048_576 or not 1 <= slots <= 16:
         raise Problem("Chat length must be 512 to 1,048,576 tokens, with 1 to 16 chats at once.")
