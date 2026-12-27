@@ -116,9 +116,9 @@ async def rig():
     app.add_routes([web.post("/chat", manager.reply), web.post("/resume", manager.reply), web.post("/tools", manager.tools)])
     upstream = await screen.listen(app, "127.0.0.1", 0)
     async with aiohttp.ClientSession() as session, aiohttp.ClientSession() as program:
-        agent = FakeAgent(session, f"http://127.0.0.1:{upstream.addresses[0][1]}")
+        agent = FakeAgent(session, f"http://127.0.0.1:{upstream.port}")
         local = await screen.listen(member_api.app(agent), "127.0.0.1", 0)
-        url = f"http://127.0.0.1:{local.addresses[0][1]}"
+        url = f"http://127.0.0.1:{local.port}"
 
         def post(body=None, path="/v1/chat/completions", **more):
             return program.post(url + path, json=ask() if body is None else body, **more)

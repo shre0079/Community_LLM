@@ -31,7 +31,7 @@ class Screen:
         m.internet = aiohttp.ClientSession()
         app, self.token = manager_api.app(m)
         self.runner = await screen.listen(app, "127.0.0.1", 0)
-        self.url = f"http://127.0.0.1:{self.runner.addresses[0][1]}"
+        self.url = f"http://127.0.0.1:{self.runner.port}"
         self.browser = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True))
         if sign_in:
             await self.post("/api/login", {"token": self.token})

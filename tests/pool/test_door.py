@@ -79,7 +79,7 @@ class House:
 
     async def open(self) -> None:
         self.runner = await screen.listen(self.manager.door.app, "127.0.0.1", 0, self.manager.contexts[0])
-        self.url = f"https://127.0.0.1:{self.runner.addresses[0][1]}"
+        self.url = f"https://127.0.0.1:{self.runner.port}"
         self.anyone = self.session(ca.client_context(self.manager.authority.ca_pem))
 
     async def close(self) -> None:
