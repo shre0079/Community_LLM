@@ -51,6 +51,13 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 #map .link.failed{stroke:#ff6f59;stroke-dasharray:4 8}
 #map .track{fill:#00251f}#map .fill{fill:#e6f5c8;transition:width 1s linear}
 @keyframes march{to{stroke-dashoffset:-16}}
+#map .chat{transition:transform .9s ease}
+#map .chat circle{fill:#ff6f59;stroke:#fff;stroke-width:1.5}
+#map .chat.writing circle{animation:run 3s linear infinite}
+#map .chat.reading circle{animation:pulse 1s ease-in-out infinite alternate}
+#map .chat.waiting circle{fill:none;stroke:#ff6f59;stroke-width:2.5}
+@keyframes run{to{transform:translateX(var(--run))}}
+@keyframes pulse{to{opacity:.3}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -78,7 +85,7 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 <p class="soft" id="map-summary"></p>
 <div class="mapbox"><svg id="map" role="group" aria-label="Pool map" height="60">
 <rect class="hub" x="0" y="0" height="40" width="100%" rx="6"/><text class="hub-text" x="14" y="25" id="hub-text">Manager app</text>
-<g id="map-links"></g><g id="map-progress"></g><g id="map-labels"></g><g id="map-nodes"></g>
+<g id="map-links"></g><g id="map-progress"></g><g id="map-labels"></g><g id="map-nodes"></g><g id="map-chats"></g>
 </svg></div>
 </section>
 </main>
@@ -270,6 +277,35 @@ function updateNode(g, n) {
   setText(g.querySelector(".label"), clip(n.name, n.w - 14));
   setText(g.querySelector(".sub"), n.w >= 36 ? clip(n.sub, n.w - 10, 6.6) : "");
 }
+const CHAT_WORDS = { waiting: "waiting for a line", reading: "reading the question", writing: "writing" };
+// The API names a chat's owner only, so a second chat from the same machine gets a number.
+function keyedChats(chats) {
+  const seen = {};
+  return chats.map(chat => {
+    seen[chat.member] = (seen[chat.member] || 0) + 1;
+    return { ...chat, key: chat.member + "#" + seen[chat.member] };
+  });
+}
+// A dot per chat: it runs along the line that writes it, or waits beside the manager.
+function drawChats(s, plan, width) {
+  const lines = new Map(plan.lines.map(l => [l.id, l]));
+  let waiting = 0, slot = 0;
+  keyed($("map-chats"), keyedChats(s.chats), c => c.key,
+    () => svg("g", { class: "chat" }, svg("title"), svg("circle", { r: 6 })),
+    (g, c) => {
+      const line = c.state === "waiting" ? null : lines.get(c.line);
+      g.setAttribute("class", "chat " + (line ? c.state : "waiting"));
+      g.style.transform = line ? "translate(34px," + (line.top - 7) + "px)"
+        : "translate(" + (width - 16 - 16 * waiting++) + "px,20px)";
+      const dot = g.lastChild;
+      dot.style.setProperty("--run", Math.max(line ? line.end - 40 : 0, 0) + "px");
+      if (!dot.style.animationDelay) dot.style.animationDelay = -(slot % 5) * 0.6 + "s";
+      slot++;
+      setText(g.firstChild, c.member + ": " + CHAT_WORDS[line ? c.state : "waiting"]);
+    });
+  setText($("hub-text"), clip(waiting ? "Manager app · " + count(waiting, "chat") + " waiting" : "Manager app",
+    width - 40 - 16 * waiting, 8));
+}
 function drawMap(s) {
   const map = $("map"), width = map.clientWidth;
   if (!width) return;
@@ -291,7 +327,8 @@ function drawMap(s) {
     setText(text, l.text);
   });
   keyed($("map-nodes"), plan.nodes, n => n.id, drawNode, updateNode);
-  const chats = s.lines.reduce((sum, line) => sum + line.chats, 0);
+  drawChats(s, plan, width);
+  const chats = s.chats.length;
   const summary = [count(s.lines.length, "line"), count(s.members.filter(m => m.online).length, "machine") + " online", count(chats, "chat")];
   setText($("map-summary"), summary.join(" · "));
   map.setAttribute("aria-label", "Pool map: " + summary.join(", "));

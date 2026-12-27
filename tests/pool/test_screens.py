@@ -152,3 +152,27 @@ def test_map_shows_a_line_loading_and_then_serving(page, manager):
     manager.state["lines"][0]["state"] = "failed"
     expect(page.locator("#map")).to_contain_text("Line 1 · stopped")
     expect(page.locator("#map .link")).to_have_class("link failed")
+
+
+def chat(member, line=1, state="writing", tokens=213, moves=0):
+    return {"member": member, "line": line, "state": state, "tokens": tokens, "moves": moves}
+
+
+def test_map_marks_live_chats_on_their_line_and_moves_them(page, manager):
+    two_machine_pool(manager)
+    manager.state["lines"].append(line(2, ("c", "Chen's Mac", 40)))
+    manager.state["members"].append(member("c", "Chen's Mac", line=2, role="lead"))
+    manager.state["chats"] = [chat("Asha"), chat("Ben", None, "waiting")]
+    open_manager(page, manager)
+    dot = page.locator("#map .chat").first
+    expect(page.locator("#map .chat")).to_have_count(2)
+    expect(dot).to_have_class("chat writing")
+    expect(page.locator("#map .chat.waiting")).to_have_count(1)
+    expect(page.locator("#hub-text")).to_have_text("Manager app · 1 chat waiting")
+    assert dot.locator("circle").evaluate("e => getComputedStyle(e).animationName") == "run"
+    before = dot.evaluate("e => (e.dataset.same = 'yes', e.style.transform)")
+    manager.state["chats"][0].update(line=2, moves=1)
+    page.wait_for_function("b => document.querySelector('#map .chat').style.transform !== b", arg=before)
+    expect(dot).to_have_attribute("data-same", "yes")
+    page.emulate_media(reduced_motion="reduce")
+    assert dot.locator("circle").evaluate("e => getComputedStyle(e).animationName") == "none"
