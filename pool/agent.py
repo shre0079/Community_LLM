@@ -86,7 +86,8 @@ class Agent:
 
     @property
     def code(self) -> str:
-        return ca.pairing_code(self.settings["fingerprint"], ca.public_bytes(self.key))
+        """Six digits that the manager's screen shows for this machine too."""
+        return self.settings.get("code", "")
 
     # Joining
 
@@ -191,7 +192,7 @@ class Agent:
             })
             if not answer:
                 return False
-            self._save(asked=True)
+            self._save(asked=True, code=answer["code"])
             if answer["status"] == "pending":
                 print(f"Waiting for the manager to accept this machine. Code: {self.code}", flush=True)
         while answer := await self._ask_manager("/renew", {"request": self._request()}):

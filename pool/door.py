@@ -76,7 +76,7 @@ class Door:
         member = self.m.store.add_pending(name or "Unnamed machine", key, hardware.to_dict())
         if member.status == "pending":
             self.m.store.log("join", f"{member.name} asks to join.", member.id)
-        return web.json_response({"status": member.status})
+        return web.json_response({"status": member.status, "code": self.m.authority.pairing_code(key)})
 
     async def renew(self, request: web.Request) -> web.Response:
         """Tells a machine where it stands, and gives an accepted one a certificate for a day."""
@@ -85,6 +85,7 @@ class Door:
         key = _public_key(body)  # also proves that the asker holds the private key
         member = next((m for m in self.m.store.members() if m.public_key == key), None)
         answer = {"status": member.status if member else "unknown", "pool": self.m.name}
+        answer["code"] = self.m.authority.pairing_code(key)
         if member and member.status == "accepted":
             answer["certificate"] = self.m.authority.issue(body["request"].encode(), member.id).decode()
         return web.json_response(answer)

@@ -348,7 +348,7 @@ class Manager:
             "pool": {"name": self.name, "link": self.join_link, "host": platform.node(), "now": now},
             "pending": [
                 {
-                    "id": m.id, "name": m.name, "code": ca.pairing_code(self.authority.fingerprint, m.public_key),
+                    "id": m.id, "name": m.name, "code": self.authority.pairing_code(m.public_key),
                     "summary": read_hardware(m.hardware).summary(), "os": m.hardware["os"], "since": m.added,
                 }
                 for m in members if m.status == "pending"

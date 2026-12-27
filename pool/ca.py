@@ -1,6 +1,6 @@
 """The pool's certificate authority: keys, certificates, TLS settings and pairing codes."""
 import datetime
-import hashlib
+import hmac
 import os
 import re
 import ssl
@@ -156,6 +156,16 @@ class Authority:
         )
         return certificate.public_bytes(serialization.Encoding.PEM)
 
+    def pairing_code(self, public_der: bytes) -> str:
+        """Six digits for one machine's key, shown on both screens so the manager accepts the one it means to.
+
+        Only the manager can work them out, so nobody can search for a key that has someone else's code.
+        """
+        secret = self._key.private_numbers().private_value.to_bytes(32, "big")
+        digest = hmac.digest(secret, b"pool pairing\0" + public_der, "sha256")
+        digits = f"{int.from_bytes(digest, 'big') % 1_000_000:06d}"
+        return f"{digits[:3]} {digits[3:]}"
+
 
 def _identity(member_id: str) -> x509.SubjectAlternativeName:
     """The name others check: as an address for ordinary HTTPS clients, and as an id for peer_id."""
@@ -170,13 +180,6 @@ def host_of(member_id: str) -> str:
 def expires_in(cert_pem: bytes) -> float:
     """Seconds until a certificate stops being valid; negative once it has."""
     return (x509.load_pem_x509_certificate(cert_pem).not_valid_after_utc - _now()).total_seconds()
-
-
-def pairing_code(ca_fingerprint: str, public_der: bytes) -> str:
-    """Six digits both screens show, so the manager accepts the machine it means to."""
-    digest = hashlib.sha256(b"pool pairing\0" + ca_fingerprint.lower().encode() + b"\0" + public_der).digest()
-    digits = f"{int.from_bytes(digest, 'big') % 1_000_000:06d}"
-    return f"{digits[:3]} {digits[3:]}"
 
 
 class Link(NamedTuple):

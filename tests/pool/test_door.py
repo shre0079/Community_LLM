@@ -44,6 +44,9 @@ class Machine:
     def csr(self) -> str:
         return ca.make_csr(self.key).decode()
 
+    def code(self) -> str:
+        return self.house.manager.authority.pairing_code(ca.public_bytes(self.key))
+
     def connect(self, certificate: str) -> None:
         folder = self.house.folder / f"machine-{self.id}"
         ca.write_private(folder / "cert.pem", certificate.encode())
@@ -144,7 +147,7 @@ async def test_ca_is_the_certificate_the_join_link_names(house):
 ])
 async def test_join_makes_a_pending_member_with_a_clean_name(house, given, kept):
     machine = Machine(house)
-    assert await house.ask_to_join(machine, name=given) == (200, {"status": "pending"})
+    assert await house.ask_to_join(machine, name=given) == (200, {"status": "pending", "code": machine.code()})
     member = house.member_of(machine)
     assert (member.status, member.name) == ("pending", kept)
 
@@ -189,12 +192,12 @@ async def test_the_51st_pending_machine_is_turned_away(house):
 
 async def test_renew_gives_a_certificate_only_to_the_accepted(house):
     machine = Machine(house)
-    assert await house.renew(machine) == (200, {"status": "unknown", "pool": "Lab"})
+    assert await house.renew(machine) == (200, {"status": "unknown", "pool": "Lab", "code": machine.code()})
     await house.ask_to_join(machine)
     member = house.member_of(machine)
     for status in ("pending", "refused", "removed"):
         house.manager.store.set_status(member.id, status)
-        assert (await house.renew(machine))[1] == {"status": status, "pool": "Lab"}
+        assert (await house.renew(machine))[1] == {"status": status, "pool": "Lab", "code": machine.code()}
     house.manager.store.set_status(member.id, "accepted")
     _, answer = await house.renew(machine)
     assert answer["status"] == "accepted"

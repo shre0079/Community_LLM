@@ -153,12 +153,16 @@ def test_expires_in(authority):
     assert ca.expires_in(authority.issue(csr, "a", hours=-0.05)) < 0
 
 
-def test_pairing_code():
+def test_pairing_code(tmp_path):
+    for name in "ab":
+        (tmp_path / name).mkdir()
     one, two = ca.public_bytes(ca.new_key()), ca.public_bytes(ca.new_key())
-    code = ca.pairing_code("ab" * 32, one)
+    pool = ca.Authority.load_or_create(tmp_path / "a", "A")
+    other = ca.Authority.load_or_create(tmp_path / "b", "A")
+    code = pool.pairing_code(one)
     assert re.fullmatch(r"\d{3} \d{3}", code)
-    assert ca.pairing_code("ab" * 32, one) == code
-    assert len({code, ca.pairing_code("cd" * 32, one), ca.pairing_code("ab" * 32, two)}) == 3
+    assert ca.Authority.load_or_create(tmp_path / "a", "A").pairing_code(one) == code
+    assert len({code, other.pairing_code(one), pool.pairing_code(two)}) == 3  # needs the pool's secret key
 
 
 @pytest.mark.parametrize("host", ["10.0.0.5", "pool.local", "fe80::1", "::1"])
