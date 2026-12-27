@@ -319,3 +319,13 @@ def test_removing_a_machine_asks_first(page, manager):
     card.get_by_role("button", name="Remove it").click()
     expect(card).to_have_count(0)
     assert manager.called("/api/remove") == [{"id": "a"}]
+
+
+def test_join_link_and_command_can_be_copied(page, manager):
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    open_manager(page, manager)
+    command = "python -m pool join pool://10.0.0.5:7443/ab12cd34"
+    expect(page.locator("#command")).to_have_text(command)
+    page.get_by_role("button", name="Copy command").click()
+    expect(page.get_by_role("button", name="Copied")).to_be_visible()
+    assert page.evaluate("navigator.clipboard.readText()") == command

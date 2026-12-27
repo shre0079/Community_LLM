@@ -89,6 +89,8 @@ td:first-child{display:block}td:first-child::before{content:none}}
 .card.machine.away{border-color:var(--coral)}
 .trust{display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer}
 .trust input{width:22px;height:22px;min-height:0;accent-color:var(--btn)}
+code{display:block;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--panel);border-radius:6px;padding:10px 12px;flex:1 1 240px;user-select:all;word-break:break-all}
+#invite{margin-top:14px}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -153,6 +155,13 @@ td:first-child{display:block}td:first-child::before{content:none}}
 <h2 id="machines-title">Machines</h2>
 <p class="soft" id="no-machines">No machines have joined yet.</p>
 <div class="cards" id="machines"></div>
+<div class="card" id="invite">
+<h3>Add a machine</h3>
+<p>On the new machine, run this command. Then accept it here.</p>
+<div class="row"><code id="command"></code><button type="button" data-copy="command">Copy command</button></div>
+<p style="margin-top:12px">Join link</p>
+<div class="row"><code id="join-link"></code><button type="button" data-copy="join-link">Copy link</button></div>
+</div>
 </section>
 </main>
 <script nonce="__NONCE__">
@@ -602,6 +611,18 @@ renderers.push(s => {
     const trust = card.querySelector("input[type=checkbox]");
     if (!trust.disabled) trust.checked = m.trusted;
   });
+});
+for (const button of document.querySelectorAll("[data-copy]")) {
+  const label = button.textContent, source = $(button.dataset.copy);
+  button.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(source.textContent); button.textContent = "Copied"; }
+    catch (error) { getSelection().selectAllChildren(source); button.textContent = "Now press copy"; }
+    setTimeout(() => { button.textContent = label; }, 2000);
+  });
+}
+renderers.push(s => {
+  setText($("join-link"), s.pool.link);
+  setText($("command"), "python -m pool join " + s.pool.link);
 });
 // start
 addEventListener("hashchange", login);
