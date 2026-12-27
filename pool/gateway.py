@@ -8,16 +8,12 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 
 from pool.desk import Desk, Seat, ServingLine
-from pool.engine_client import BadRequest, EngineClient, LineLost
+from pool.engine_client import NONSENSE, BadRequest, EngineClient, LineLost, Stuck
 from pool.store import Store
 
 MOVES_LIMIT = 6
-NO_MODEL = "The manager has not started a model yet."
-NO_TRUSTED = (
-    "None of the machines running the model is marked as trusted. "
-    "Ask the manager to trust one, or turn Private chat off."
-)
-OTHER_MODEL = "The manager changed the model while this was being written. Please ask again."
+LONGEST_JUMP = 256  # tokens that may arrive at once
+TOOL_PARTS = ("messages", "tools", "tool_choice", "parallel_tool_calls", "chat_template_kwargs")
 UNKNOWN = -1  # stands for a token whose ID llama-server did not tell us
 PASS_ON = (
     "temperature", "top_p", "top_k", "min_p", "typical_p", "presence_penalty", "frequency_penalty", "repeat_penalty",
@@ -170,7 +166,8 @@ class Gateway:
         limit = chat.request["limit"]
         written = base = chat.written
         left = -1 if limit is None else limit - base
-        if left == 0:
+        room = line.ctx - len(tokens)
+        if left == 0 or room <= 0:
             chat.finish = "length"
             return
         request = {
@@ -188,11 +185,14 @@ class Gateway:
                     if not chat.moves:
                         line.first_word_ms = (self._clock() - started) * 1000
                 # llama-server skips the token IDs of half-finished letters. A jump in the count shows it.
-                new = base + event["tokens_predicted"] - written
+                count, ids, text = _checked(event)
+                new = base + count - written
                 if new < 1:
                     continue
+                if new > LONGEST_JUMP or count > room + LONGEST_JUMP:
+                    raise LineLost(NONSENSE)
                 written += new
-                ids, text = event["tokens"] if new == 1 else [UNKNOWN] * new, event["content"]
+                ids = ids if new == 1 else [UNKNOWN] * new
                 chat.pieces.append((ids, text))
                 self.store.chat_append(chat.id, ids, text)
                 if shown and text:
@@ -231,7 +231,18 @@ class Gateway:
                 finally:
                     self.desk.give_back(seat)
         finally:
-            self.chats.pop(chat.id, None)
+            self.forget(chat)
+
+
+def _checked(event: dict) -> tuple[int, list[int], str]:
+    """The parts of an engine's event that we use. They come from another person's machine."""
+    count, ids, text = event.get("tokens_predicted"), event.get("tokens"), event.get("content")
+    if not (
+        isinstance(count, int) and isinstance(text, str) and isinstance(ids, list)
+        and len(ids) <= LONGEST_JUMP and all(isinstance(i, int) and 0 <= i < 2**31 for i in ids)
+    ):
+        raise LineLost(NONSENSE)
+    return count, ids, text
 
 
 async def _all_tokens(chat: Chat, engine: EngineClient) -> list[int]:
