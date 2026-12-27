@@ -172,6 +172,8 @@ async def _fetch_rest(
     headers = {"Accept-Encoding": "identity"} | ({"Range": f"bytes={have}-"} if have else {})
     patient = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=60)
     async with session.get(url, headers=headers, timeout=patient) as response:
+        if response.status == 429 or response.status >= 500:
+            raise ConnectionError(f"the download server is busy (error {response.status})")
         if response.status not in (200, 206):
             raise ValueError(f"The download failed with error {response.status} for {file.path}")
         resumed = response.status == 206 and response.headers.get("Content-Range", "").startswith(f"bytes {have}-")
