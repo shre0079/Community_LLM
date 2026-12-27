@@ -3,6 +3,8 @@ import asyncio
 import json
 import logging
 import platform
+import re
+import ssl
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -117,7 +119,8 @@ class Agent:
             raise Problem("This machine has not joined a pool yet. Run: python -m pool join <link>")
         ui = await screen.listen(member_api.app(self), "127.0.0.1", self.options.ui_port)
         print(f"This machine's screen: http://127.0.0.1:{self.options.ui_port}", flush=True)
-        self._connect()
+        # Asking to join and for certificates goes without showing one: ours may have run out while we were off.
+        self._asking = self._new_session(ca.client_context((self.folder / "pool.pem").read_bytes(), check_host=True))
         try:
             await self._look_around()
             while True:
@@ -138,7 +141,9 @@ class Agent:
                 await self.worker.stop()
             if self._doors:
                 await self._doors.close()
-            await self.session.close()
+            await self._asking.close()
+            if self.session:
+                await self.session.close()
             await ui.cleanup()
 
     async def _look_around(self) -> None:
@@ -161,18 +166,16 @@ class Agent:
             raise Problem("The engine could not be downloaded from GitHub. Is this computer online?") from e
         self.hardware = hardware.load_override(pretend) if pretend else await hardware.detect(self.bin_dir)
 
-    def _connect(self) -> None:
-        """A fresh session with the manager. It shows our certificate once we have one."""
-        certificate = self.folder / "machine.pem"
-        paths = (certificate, self.folder / "machine.key") if certificate.exists() else ()
-        self._to_manager = ca.client_context((self.folder / "pool.pem").read_bytes(), *paths, check_host=True)
-        connector = aiohttp.TCPConnector(ssl=self._to_manager, resolver=_ManagerAddress(self.settings["host"]), limit=0)
-        self.session = aiohttp.ClientSession(connector=connector, read_bufsize=1 << 20)
+    def _new_session(self, context: ssl.SSLContext) -> aiohttp.ClientSession:
+        connector = aiohttp.TCPConnector(ssl=context, resolver=_ManagerAddress(self.settings["host"]), limit=0)
+        return aiohttp.ClientSession(connector=connector, read_bufsize=1 << 20)
 
     async def _ask_manager(self, path: str, body: dict) -> dict | None:
         """The manager's answer, or None if it can't be reached or turns us down."""
         try:
-            async with self.session.post(self.manager_url + path, json=body, timeout=aiohttp.ClientTimeout(total=20)) as answer:
+            async with self._asking.post(
+                self.manager_url + path, json=body, timeout=aiohttp.ClientTimeout(total=20), allow_redirects=False
+            ) as answer:
                 data = await answer.json()
         except (aiohttp.ClientError, ConnectionError, asyncio.TimeoutError, ValueError) as e:
             log.info("the manager does not answer: %s", e)
@@ -217,19 +220,17 @@ class Agent:
 
     async def _use_certificate(self, certificate: bytes) -> None:
         path, key = self.folder / "machine.pem", self.folder / "machine.key"
-        first = self.links is None
         ca.write_private(path, certificate)
         self._certificate = certificate
-        if first:
-            authority = (self.folder / "pool.pem").read_bytes()
-            self.links = ca.client_context(authority, path, key)
-            self._door_context = ca.server_context(authority, path, key, require_client=True)
-            old = self.session
-            self._connect()
-            await old.close()
-        else:
+        if self.links:
             for context in (self.links, self._door_context, self._to_manager):
                 context.load_cert_chain(path, key)
+            return
+        authority = (self.folder / "pool.pem").read_bytes()
+        self.links = ca.client_context(authority, path, key)
+        self._door_context = ca.server_context(authority, path, key, require_client=True)
+        self._to_manager = ca.client_context(authority, path, key, check_host=True)
+        self.session = self._new_session(self._to_manager)
 
     # Taking part
 
