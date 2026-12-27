@@ -636,3 +636,15 @@ async def test_a_chat_on_a_split_line_can_be_saved_and_continued_elsewhere(engin
         restored = await run.post("/slots/0?action=restore", {"filename": "chat.bin"})
         assert restored["n_restored"] == saved["n_saved"]
         assert await run.words(PROMPT + first, 16) == whole[16:]
+
+
+@pytest.mark.parametrize("dies", [0, 1])
+async def test_a_dead_helper_fails_the_line_promptly(engine_dir, tiny_model, tmp_path, dies):
+    async with Running(engine_dir, tmp_path, tiny_model, helpers=(5, 3), lead=4) as run:
+        await run.words(PROMPT, 4)
+        psutil.Process(run.helpers[dies].pid).kill()
+        await asyncio.wait_for(run.helpers[dies].wait_exit(), 10)
+        with pytest.raises(aiohttp.ClientError):
+            await asyncio.wait_for(run.words(PROMPT, 8, reuse=False), 20)
+        await asyncio.wait_for(run.lead.wait_exit(), 20)
+        assert not run.lead.alive
