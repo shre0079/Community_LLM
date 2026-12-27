@@ -5,8 +5,9 @@ import pytest
 from aiohttp import web
 
 from pool import catalog
-from pool.catalog import SUGGESTED, ModelFile, download, fetch_info, list_files, sha256_file
-from pool.gguf import read_file
+from pool.catalog import SUGGESTED, ModelFile, download, fetch_info, list_files, rate, sha256_file
+from pool.gguf import ModelInfo, read_file
+from pool.planner import Device, Machine, line_bytes
 
 REPO = "someone/Model-GGUF"
 SHA = "a" * 40
@@ -211,3 +212,61 @@ async def test_a_stale_file_is_replaced(hub, session, tmp_path):
     (tmp_path / "m.gguf.part").write_bytes(DATA + b"too long")
     await download(session, file, tmp_path / "m.gguf", base=hub.base)
     assert (tmp_path / "m.gguf").read_bytes() == DATA
+
+
+GB = 10**9
+
+
+def quant(bits: int, gb: float) -> tuple[ModelFile, ModelInfo]:
+    size = int(gb * GB)
+    info = ModelInfo(
+        arch="llama", name="m", layers=40, hidden=4096, context=32768, vocab=1000,
+        layer_bytes=(size // 40,) * 40, expert_bytes=(0,) * 40, input_bytes=0, output_bytes=0,
+        kv_per_token=(0,) * 40, experts=0, experts_used=0, file_bytes=size, chat_template=True,
+    )
+    return ModelFile(REPO, SHA, f"Q{bits}.gguf", size, "0" * 64, f"Q{bits}", bits, ""), info
+
+
+def cards(*gb: float, bandwidth: float = 500) -> list[Machine]:
+    return [
+        Machine(f"m{i}", f"m{i}", (Device("g", "cuda", int(g * GB), int(g * GB), bandwidth),), 0, 60)
+        for i, g in enumerate(gb)
+    ]
+
+
+FILES = [quant(8, 20), quant(6, 14), quant(4, 10), quant(3, 7)]
+
+
+def marked(options, mark: str) -> list[str]:
+    return [o.file.quant for o in options if getattr(o, mark)]
+
+
+def test_recommends_the_best_quality_that_fits_twice():
+    options = rate(cards(17, 17), FILES, 8192, 2)
+    assert [o.file.quant for o in options] == ["Q8", "Q6", "Q4", "Q3"]
+    assert [o.copies for o in options] == [1, 2, 2, 2]
+    assert marked(options, "recommended") == ["Q6"] and marked(options, "fastest") == ["Q4"]
+    q6 = options[1]
+    assert q6.need == line_bytes(FILES[1][1], 8192, 2) and len(q6.machines) == 1 and q6.ms > 0
+    assert options[0].warning.startswith("Only one copy fits") and len(options[0].machines) == 2
+    assert q6.warning is None and "worse" in options[3].warning
+
+
+def test_prefers_a_comfortable_speed_over_quality():
+    options = rate(cards(28, 28, bandwidth=300), FILES, 8192, 2)
+    assert [o.copies for o in options] == [2, 2, 2, 2]
+    assert marked(options, "recommended") == ["Q4"]  # Q6 and Q8 would be under 15 tokens a second
+    assert options[0].warning == "Replies will be slow"
+
+
+def test_settles_for_slow_or_for_one_copy():
+    assert marked(rate(cards(28, 28, bandwidth=20), FILES, 8192, 2), "recommended") == ["Q8"]
+    assert marked(rate(cards(17), FILES, 8192, 2), "recommended") == ["Q6"]
+
+
+def test_files_that_do_not_fit_and_never_below_four_bits():
+    options = rate(cards(9), FILES, 8192, 2)
+    assert [(o.copies, o.ms is None, o.machines) for o in options[:3]] == [(0, True, ())] * 3
+    assert options[0].warning == "Too big for this pool"
+    assert not marked(options, "recommended") and not marked(options, "fastest")
+    assert rate([], [], 8192, 2) == []

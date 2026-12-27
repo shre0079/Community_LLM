@@ -4,17 +4,20 @@ import hashlib
 import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import quote
 
 import aiohttp
 
 from pool.gguf import ModelInfo, NeedMore, read_info
+from pool.planner import Machine, line_bytes, plan
 
 HF = "https://huggingface.co"
 FIRST_PREFIX = 2_000_000
 MAX_PREFIX = 64_000_000  # no model header is longer than this
+LOWEST_BITS = 4  # below this the loss shows, so it is never recommended
+COMFORTABLE_MS = 1000 / 15  # 15 tokens a second
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,20 @@ class ModelFile:
     quant: str
     bits: float
     quality: str
+
+
+@dataclass(frozen=True)
+class Option:
+    """What running one file on this pool would be like."""
+
+    file: ModelFile
+    need: int  # bytes of GPU memory for one copy
+    copies: int
+    ms: float | None
+    machines: tuple[str, ...]  # those of the first line
+    recommended: bool = False
+    fastest: bool = False
+    warning: str | None = None
 
 
 def _base(base: str) -> str:
@@ -196,3 +213,44 @@ async def download(
         raise ValueError(f"{file.path} did not match its checksum and was deleted")
     os.replace(part, dest)
     return dest
+
+
+def _warning(file: ModelFile, copies: int, ms: float | None, spills: bool) -> str | None:
+    """The one thing most worth knowing before choosing this file."""
+    if not copies:
+        return "Too big for this pool"
+    if copies == 1:
+        return "Only one copy fits: chats pause if a machine leaves"
+    if spills:
+        return "Uses system memory, so replies are slower"
+    if ms > COMFORTABLE_MS:
+        return "Replies will be slow"
+    if file.bits < LOWEST_BITS:
+        return "Answers are noticeably worse at this size"
+    return None
+
+
+def _option(machines: list[Machine], file: ModelFile, info: ModelInfo, ctx: int, slots: int) -> Option:
+    lines = plan(machines, info, ctx, slots).lines
+    ms = lines[0].ms if lines else None
+    return Option(
+        file, line_bytes(info, ctx, slots), len(lines), ms, lines[0].machines if lines else (),
+        warning=_warning(file, len(lines), ms, any(line.spill for line in lines)),
+    )
+
+
+def rate(
+    machines: list[Machine], files_with_info: list[tuple[ModelFile, ModelInfo]], ctx: int, slots: int
+) -> list[Option]:
+    """Each file on this pool, marking the recommended and the fastest one."""
+    options = [_option(machines, file, info, ctx, slots) for file, info in files_with_info]
+    usable = [o for o in options if o.copies and o.file.bits >= LOWEST_BITS]
+    if not usable:
+        return options
+    best_first = sorted(usable, key=lambda o: (-o.file.bits, -o.file.size))
+    recommended = next(
+        (o for o in best_first if o.copies >= 2 and o.ms <= COMFORTABLE_MS),
+        next((o for o in best_first if o.copies >= 2), best_first[0]),
+    )
+    fastest = min(usable, key=lambda o: o.ms)
+    return [replace(o, recommended=o is recommended, fastest=o is fastest) for o in options]
