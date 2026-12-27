@@ -207,3 +207,11 @@ class Store:
             raise ValueError("pieces of this chat are missing")
         pieces = [self._opened(data, chat_id, n) for n, data in rows]
         return ChatRecord(chat_id, row[0], self._opened(row[1], chat_id, -1)[0], pieces, row[2])
+
+    def purge(self, max_age_s: float) -> int:
+        """Deletes chats not written to for that long. Returns how many."""
+        cutoff = self._clock() - max_age_s
+        with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            self._db.execute("DELETE FROM pieces WHERE chat_id IN (SELECT id FROM chats WHERE updated<?)", (cutoff,))
+            return self._db.execute("DELETE FROM chats WHERE updated<?", (cutoff,)).rowcount

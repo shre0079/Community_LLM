@@ -257,3 +257,17 @@ def test_appending_is_fast(db):
     median = statistics.median(times) * 1000
     print(f"\nchat_append median {median:.3f} ms")
     assert median < 1
+
+
+def test_purge_deletes_only_chats_left_alone_long_enough(db, tmp_path, clock):
+    for chat in ("old", "busy"):
+        db.chat_start(chat, "abc", [1])
+        db.chat_append(chat, [2], "x")
+    clock.now += 100
+    db.chat_append("busy", [3], "y")
+    db.chat_start("new", "abc", [1])
+    assert db.purge(50) == 1
+    assert db.chat("old") is None
+    assert db.chat("busy") and db.chat("new")
+    with contextlib.closing(sqlite3.connect(tmp_path / "pool.db")) as other:
+        assert other.execute("SELECT COUNT(*) FROM pieces WHERE chat_id='old'").fetchone() == (0,)
