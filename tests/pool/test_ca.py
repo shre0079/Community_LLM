@@ -1,6 +1,7 @@
 import base64
 import datetime
 import os
+import re
 import stat
 
 import pytest
@@ -148,3 +149,38 @@ def test_expires_in(authority):
     csr = ca.make_csr(ca.new_key())
     assert 24 * 3600 - 60 < ca.expires_in(authority.issue(csr, "a")) <= 24 * 3600
     assert ca.expires_in(authority.issue(csr, "a", hours=-0.05)) < 0
+
+
+def test_pairing_code():
+    one, two = ca.public_bytes(ca.new_key()), ca.public_bytes(ca.new_key())
+    code = ca.pairing_code("ab" * 32, one)
+    assert re.fullmatch(r"\d{3} \d{3}", code)
+    assert ca.pairing_code("ab" * 32, one) == code
+    assert len({code, ca.pairing_code("cd" * 32, one), ca.pairing_code("ab" * 32, two)}) == 3
+
+
+@pytest.mark.parametrize("host", ["10.0.0.5", "pool.local", "fe80::1", "::1"])
+def test_link_round_trip(host):
+    link = ca.make_link(host, 7443, "ab" * 32)
+    assert ca.parse_link(f"  {link}\n") == ca.Link(host, 7443, "ab" * 32)
+    assert ("[" in link) == (":" in host)
+
+
+@pytest.mark.parametrize("text", [
+    "", "hello", "http://10.0.0.5:7443/" + "ab" * 32, "pool://10.0.0.5/" + "ab" * 32, "pool://10.0.0.5:7443",
+    "pool://10.0.0.5:7443/abcd", "pool://10.0.0.5:0/" + "ab" * 32, "pool://10.0.0.5:70000/" + "ab" * 32,
+    "pool://:7443/" + "ab" * 32, "pool://fe80::1:7443/" + "ab" * 32, "pool://[::1:7443/" + "ab" * 32,
+    "pool://me@10.0.0.5:7443/" + "ab" * 32, "pool://10.0.0.5:7443/" + "zz" * 32,
+])
+def test_bad_links_are_explained(text):
+    with pytest.raises(ValueError, match="pool://"):
+        ca.parse_link(text)
+
+
+def test_check_ca(authority, tmp_path):
+    ca.check_ca(authority.ca_pem, authority.fingerprint)
+    ca.check_ca(authority.ca_pem, authority.fingerprint.upper())
+    other = ca.Authority.load_or_create(tmp_path / "other", "Lab")
+    for pem in (other.ca_pem, b"junk", authority.ca_pem + other.ca_pem):
+        with pytest.raises(ValueError):
+            ca.check_ca(pem, authority.fingerprint)

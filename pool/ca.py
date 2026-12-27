@@ -1,9 +1,11 @@
 """The pool's certificate authority: keys, certificates, TLS settings and pairing codes."""
 import datetime
+import hashlib
 import os
 import re
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -157,3 +159,46 @@ class Authority:
 def expires_in(cert_pem: bytes) -> float:
     """Seconds until a certificate stops being valid; negative once it has."""
     return (x509.load_pem_x509_certificate(cert_pem).not_valid_after_utc - _now()).total_seconds()
+
+
+def pairing_code(ca_fingerprint: str, public_der: bytes) -> str:
+    """Six digits both screens show, so the manager accepts the machine it means to."""
+    digest = hashlib.sha256(b"pool pairing\0" + ca_fingerprint.lower().encode() + b"\0" + public_der).digest()
+    digits = f"{int.from_bytes(digest, 'big') % 1_000_000:06d}"
+    return f"{digits[:3]} {digits[3:]}"
+
+
+class Link(NamedTuple):
+    host: str
+    port: int
+    fingerprint: str
+
+
+def make_link(host: str, port: int, fingerprint: str) -> str:
+    return f"pool://[{host}]:{port}/{fingerprint}" if ":" in host else f"pool://{host}:{port}/{fingerprint}"
+
+
+def parse_link(text: str) -> Link:
+    found = re.fullmatch(
+        r"pool://(?:\[([0-9A-Fa-f:.]+(?:%[\w.-]+)?)\]|([^\s:/@\[\]?#]+)):([0-9]{1,5})/([0-9A-Fa-f]{64})/?", text.strip()
+    )
+    if not found or not 0 < int(found[3]) < 65536:
+        raise ValueError("That is not a pool link. Copy the whole line that starts with pool:// from the manager.")
+    return Link(found[1] or found[2], int(found[3]), found[4].lower())
+
+
+def _only_certificate(ca_pem: bytes) -> x509.Certificate:
+    """A second certificate slipped into the same file would be trusted too, so refuse that."""
+    try:
+        certificates = x509.load_pem_x509_certificates(ca_pem)
+    except ValueError as e:
+        raise ValueError("the pool's certificate is damaged") from e
+    if len(certificates) != 1:
+        raise ValueError("expected exactly one pool certificate")
+    return certificates[0]
+
+
+def check_ca(ca_pem: bytes, fingerprint: str) -> None:
+    """Raises ValueError unless ca_pem is the authority named in the pool link."""
+    if _only_certificate(ca_pem).fingerprint(hashes.SHA256()).hex() != fingerprint.lower():
+        raise ValueError("This is not the pool named in the link. Check the link with your manager.")
