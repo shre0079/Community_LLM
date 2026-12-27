@@ -1,8 +1,11 @@
 import asyncio
+import bisect
 import hashlib
 import io
 import os
 import platform
+import random
+import re
 import subprocess
 import sys
 import tarfile
@@ -11,11 +14,14 @@ import zipfile
 from pathlib import Path
 
 import aiohttp
+import numpy as np
 import psutil
 import pytest
 from aiohttp import web
 
 from pool import engine
+from pool.gguf import ModelInfo
+from pool.planner import Line, Placement
 
 ROOT = Path(__file__).parents[2]
 
@@ -327,6 +333,8 @@ async def test_children_die_when_their_parent_is_killed(tmp_path):
     script = f"""
 import asyncio, os, sys
 from pool import engine
+from pool.gguf import ModelInfo
+from pool.planner import Line, Placement
 async def main():
     child = engine._Child([sys.executable, "-c", "import time; time.sleep(60)"], dict(os.environ), r"{tmp_path / 'c.log'}")
     await child.start()
@@ -440,3 +448,112 @@ async def test_waiting_for_a_lead_can_time_out(engine_dir, tiny_model, tmp_path)
             await lead.wait_ready(0)
     finally:
         await lead.stop()
+
+
+def model_info(layers: int = 12, mixture: bool = True) -> ModelInfo:
+    experts = 8 if mixture else 0
+    return ModelInfo("qwen3moe", "test", layers, 256, 32768, 265, (1000,) * layers, (500 if mixture else 0,) * layers,
+                     100, 100, (10,) * layers, experts, 2 if mixture else 0, 100_000, True)
+
+
+def options(args: list[str]) -> dict[str, str]:
+    flags = {"--no-ui", "--offline", "--no-context-shift"}
+    out, rest = {}, iter(args)
+    for a in rest:
+        assert a.startswith("-"), args
+        out[a] = "" if a in flags else next(rest)
+    return out
+
+
+def placed(args: list[str], layers: int) -> list[str]:
+    """Where llama.cpp puts each layer, the output layer last: load_tensors() in src/llama-model.cpp."""
+    o = options(args)
+    if o.get("-dev") == "none":
+        return ["CPU"] * (layers + 1)
+    devices = o["-dev"].split(",")
+    ngl = int(o["-ngl"])
+    splits = np.cumsum(np.array(o["-ts"].split(","), dtype=np.float32), dtype=np.float32)
+    splits = splits / splits[-1]
+    assert len(splits) == len(devices)
+    start, offloaded = max(layers + 1 - ngl, 0), min(ngl, layers + 1)
+    where = []
+    for il in range(layers + 1):
+        if il < start or il - start >= offloaded:
+            where.append("CPU")
+        else:
+            where.append(devices[bisect.bisect_right(splits.tolist(), float(np.float32(il - start) / np.float32(offloaded)))])
+    if o.get("-ot") == "^output.*=CPU":
+        where[-1] = "CPU"
+    return where
+
+
+def line_of(helpers: list[list[int]], lead: list[int], spill: int = 0) -> Line:
+    placements = [Placement(f"h{i}", tuple(c)) for i, c in enumerate(helpers)] + [Placement("lead", tuple(lead))]
+    return Line(tuple(placements), spill, 1.0)
+
+
+def args_for(line: Line, lead_devices: list[str], info: ModelInfo, ctx=4096, slots=2) -> list[str]:
+    helpers = line.placements[:-1]
+    return engine.lead_args(Path("m.gguf"), line, lead_devices, [len(p.layers) for p in helpers],
+                            [7000 + i for i in range(len(helpers))], info, ctx, slots, 1234, Path("slots"))
+
+
+def shares(rng: random.Random, total: int, parts: int) -> list[int]:
+    cuts = sorted(rng.randint(0, total) for _ in range(parts - 1))
+    return [b - a for a, b in zip([0, *cuts], [*cuts, total])]
+
+
+def test_lead_args_with_two_helpers():
+    o = options(args_for(line_of([[4], [5]], [3]), ["CUDA0"], model_info()))
+    assert o["--rpc"] == "127.0.0.1:7000,127.0.0.1:7001"
+    assert (o["-dev"], o["-ts"], o["-ngl"]) == ("RPC0,RPC1,CUDA0", "4,5,4", "13")
+    assert "-ot" not in o and "--n-cpu-moe" not in o
+    assert (o["-m"], o["--host"], o["--port"]) == ("m.gguf", "127.0.0.1", "1234")
+    assert (o["-c"], o["-np"], o["-fit"], o["--slot-save-path"]) == ("8192", "2", "off", "slots")
+    assert (o["-cram"], o["-b"], o["-ub"]) == ("4096", "2048", "2048")
+    assert {"--no-ui", "--offline", "--no-context-shift"} <= set(o)
+
+
+def test_lead_args_for_a_machine_alone():
+    o = options(args_for(line_of([], [7, 5]), ["CUDA0", "CUDA1"], model_info()))
+    assert "--rpc" not in o and (o["-dev"], o["-ts"], o["-ngl"]) == ("CUDA0,CUDA1", "7,6", "13")
+
+
+def test_every_plan_puts_every_layer_where_it_says():
+    rng = random.Random(1)
+    for _ in range(3000):
+        layers, cpu_lead = rng.randint(1, 130), False
+        sizes = [rng.randint(1, 3) for _ in range(rng.randint(0, 3))]
+        lead_size = 1 if cpu_lead else rng.randint(1, 4)
+        counts = shares(rng, layers, sum(sizes) + lead_size)
+        rest = iter(counts)
+        helpers = [[next(rest) for _ in range(n)] for n in sizes]
+        lead = list(rest)
+        spill = 0
+        devices = ["CPU"] if cpu_lead else [f"CUDA{i}" for i in range(lead_size)]
+        args = args_for(line_of(helpers, lead, spill), devices, model_info(layers))
+        rpc = iter(range(sum(sizes)))
+        on_helpers = [name for h in helpers for count in h for name in [f"RPC{next(rpc)}"] * count]
+        on_lead = [name for name, count in zip(devices, lead) for _ in range(count)]
+        if cpu_lead:
+            want = on_lead + on_helpers + ["CPU"]
+        else:
+            want = on_helpers + on_lead + [devices[-1]]
+        assert placed(args, layers) == want, (helpers, lead, args)
+
+
+def test_lead_args_refuse_a_line_that_does_not_match():
+    with pytest.raises(ValueError, match="layers"):
+        args_for(line_of([[4]], [4]), ["CUDA0"], model_info())
+    with pytest.raises(ValueError, match="device"):
+        engine.lead_args(Path("m"), line_of([[6]], [6]), ["CUDA0"], [2], [7000], model_info(), 512, 1, 1, Path("s"))
+    with pytest.raises(ValueError, match="device"):
+        args_for(line_of([], [6, 6]), ["CUDA0"], model_info())
+
+
+def test_every_flag_exists_in_llama_server(engine_dir):
+    text = subprocess.run([engine_dir / "llama-server", "--help"], capture_output=True, text=True, timeout=30).stdout
+    known = set(re.findall(r"(?<![\w-])--?[a-zA-Z][\w-]*", text))
+    used = set(options(args_for(line_of([[6]], [6]), ["CUDA0"], model_info())))
+    used |= set(options(args_for(line_of([], [12]), ["CUDA0"], model_info())))
+    assert used <= known, used - known

@@ -21,6 +21,9 @@ from pathlib import Path, PurePosixPath
 import aiohttp
 import psutil
 
+from pool.gguf import ModelInfo
+from pool.planner import Line
+
 TAG = "b13729"
 BASE_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{TAG}/"
 LOG_CAP = 5_000_000
@@ -554,3 +557,35 @@ class Lead:
     async def stop(self) -> None:
         if self._child:
             await self._child.stop()
+
+
+def lead_args(
+    model_path: Path, line: Line, machine_devices: list[str], helper_device_counts: list[int], rpc_ports: list[int],
+    info: ModelInfo, ctx: int, slots: int, port: int, slot_dir: Path,
+) -> list[str]:
+    """llama-server arguments that put each layer where the line says.
+
+    `machine_devices` are the lead's, in the order of its placement. Helpers, their device counts
+    and their local ports are in the order of the line.
+    """
+    helpers, lead = line.placements[:-1], line.placements[-1]
+    if [len(p.layers) for p in helpers] != helper_device_counts or len(rpc_ports) != len(helpers):
+        raise ValueError("The helpers and their devices do not match the line.")
+    if len(lead.layers) != len(machine_devices):
+        raise ValueError("The lead's devices do not match the line.")
+    if sum(sum(p.layers) for p in line.placements) != info.layers:
+        raise ValueError("The line's layers do not add up to the model's.")
+
+    args = ["-m", str(model_path), "--host", "127.0.0.1", "--port", str(port), "-c", str(ctx * slots), "-np", str(slots),
+            "-fit", "off", "--no-ui", "--offline", "--no-context-shift", "--slot-save-path", str(slot_dir),
+            "-cram", "4096", "-b", "2048", "-ub", "2048"]
+    if rpc_ports:
+        args += ["--rpc", ",".join(f"127.0.0.1:{p}" for p in rpc_ports)]  # must come before -dev
+    devices = [f"RPC{i}" for i in range(sum(helper_device_counts))]
+    counts = [n for p in helpers for n in p.layers]
+    devices += machine_devices
+    counts += lead.layers
+    offloaded = sum(counts) + 1  # llama.cpp counts the output layer as one more, and offloads from the end
+    counts[-1] += 1
+    args += ["-dev", ",".join(devices), "-ts", ",".join(map(str, counts)), "-ngl", str(offloaded)]
+    return args
