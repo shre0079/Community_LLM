@@ -281,6 +281,7 @@ class Agent:
     async def _report_once(self, turn: int) -> None:
         now = await asyncio.to_thread(self._look, turn % 15 == 0)
         await self._tell("status", port=self.door_port, version=__version__, **now)
+        self._awake.set(bool(self.worker.duties))
         if turn % 5 == 1 and (times := await self.worker.peer_times()):
             await self._tell("peers", times=times)
         if turn % 30 == 2 and ca.expires_in(self._certificate) < RENEW_BELOW:
