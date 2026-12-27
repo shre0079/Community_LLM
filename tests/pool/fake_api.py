@@ -24,6 +24,11 @@ def manager_state() -> dict:
             "pending": [], "members": [], "model": None, "lines": [], "chats": [], "events": []}
 
 
+def model(**changes) -> dict:
+    return {"name": "Qwen3.6 35B-A3B", "file": "Qwen3.6-35B-A3B-Q4_K_M.gguf", "quant": "Q4_K_M",
+            "size_gb": 22.3, "state": "ready", "progress": 1.0, "error": None, **changes}
+
+
 def pending(id: str, name: str, code: str = "123 456") -> dict:
     return {"id": id, "name": name, "code": code, "summary": "RTX 3060, 12 GB", "os": "Windows",
             "since": 1767000000}
@@ -146,6 +151,8 @@ class Manager(Fake):
             state["pending"].remove(machine)
             if path == "/api/accept":
                 state["members"].append(member(machine["id"], machine["name"]))
+        elif path == "/api/stop":
+            state["model"], state["lines"] = None, []
         else:
             return await super().act(request, path, body)
         return web.json_response({})

@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from fake_api import TOKEN, Manager, line, member, pending
+from fake_api import TOKEN, Manager, line, member, model, pending
 
 sync_api = pytest.importorskip("playwright.sync_api")
 expect = sync_api.expect
@@ -189,3 +189,32 @@ def test_each_line_shows_measured_speed_next_to_the_estimate(page, manager):
     expect(card).to_contain_text("Asha is getting a reply: 213 tokens (moved 1 time)")
     manager.state["lines"][0].update(ms_measured=None, first_word_ms=None)
     expect(card).to_contain_text("Not measured yet · 45 estimated")
+
+
+def test_model_download_and_loading_progress_then_ready_or_failed(page, manager):
+    open_manager(page, manager)
+    current = page.locator("#current")
+    expect(current).to_contain_text("No model chosen yet")
+    manager.state["model"] = model(state="downloading", progress=0.4)
+    expect(current).to_contain_text("Downloading: 40%")
+    assert page.locator("#model-progress").evaluate("e => e.value") == pytest.approx(0.4)
+    manager.state["model"] = model(state="loading", progress=0.75)
+    expect(current).to_contain_text("Loading onto the machines: 75%")
+    manager.state["model"] = model()
+    expect(current).to_contain_text("Ready. Members can chat.")
+    expect(page.locator("#model-progress")).to_be_hidden()
+    manager.state["model"] = model(state="failed", error="Not enough disk space")
+    expect(current).to_contain_text("Not enough disk space")
+
+
+def test_stopping_the_model_asks_first_inside_the_page(page, manager):
+    manager.state["model"] = model()
+    open_manager(page, manager)
+    page.get_by_role("button", name="Stop the model").click()
+    expect(page.get_by_text("Stop the model? Chats stop")).to_be_visible()
+    page.get_by_role("button", name="Cancel").click()
+    assert manager.called("/api/stop") == []
+    page.get_by_role("button", name="Stop the model").click()
+    page.get_by_role("button", name="Stop it").click()
+    expect(page.locator("#current")).to_contain_text("No model chosen yet")
+    assert manager.called("/api/stop") == [{}]

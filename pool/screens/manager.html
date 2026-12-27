@@ -66,6 +66,10 @@ dt{color:var(--soft);font-size:14px;align-self:baseline}dd{margin:0}
 .tag{display:inline-block;border:2px solid var(--rule);border-radius:4px;padding:0 8px;font-size:13px;font-weight:600}
 .tag.warn{background:var(--coral);border-color:var(--coral);color:var(--coral-ink)}
 .tag.good{background:var(--btn);border-color:var(--btn);color:var(--btn-ink)}
+progress{width:100%;height:14px;accent-color:var(--btn)}
+.bad-text{color:var(--bad);font-weight:600}
+.confirm{display:flex;flex-wrap:wrap;gap:10px;align-items:center;border-left:4px solid var(--coral);padding-left:10px}
+.confirm>span{flex:1 1 220px}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -97,6 +101,17 @@ dt{color:var(--soft);font-size:14px;align-self:baseline}dd{margin:0}
 </svg></div>
 <div class="cards" id="lines"></div>
 <p class="soft" id="speed-note" hidden>Speed is in tokens a second (a token is about three quarters of a word). Estimates come from the machines' hardware.</p>
+</section>
+<section aria-labelledby="model-title">
+<h2 id="model-title">Model</h2>
+<div class="card" id="current">
+<h3 id="model-name">No model chosen yet</h3>
+<p class="soft" id="model-detail"></p>
+<p id="model-state">Pick one below.</p>
+<progress id="model-progress" max="1" aria-label="Model progress" hidden></progress>
+<p class="bad-text" id="model-error"></p>
+<div id="stop-box" hidden></div>
+</div>
 </section>
 </main>
 <script nonce="__NONCE__">
@@ -372,6 +387,36 @@ renderers.push(s => {
   $("speed-note").hidden = !s.lines.length;
 });
 new ResizeObserver(() => { if (state) drawMap(state); }).observe($("map"));
+// A button that asks "are you sure" in the page before doing anything.
+function confirmed(label, question, yes, action) {
+  const start = el("button", { type: "button", class: "quiet" }, label);
+  const sure = el("button", { type: "button", class: "bad" }, yes);
+  const no = el("button", { type: "button", class: "quiet" }, "Cancel");
+  const ask = el("div", { class: "confirm", role: "group", "aria-label": question }, el("span", {}, question), sure, no);
+  const box = el("div", {}, start, ask);
+  const close = () => { ask.hidden = true; start.hidden = false; start.focus(); };
+  ask.hidden = true;
+  start.addEventListener("click", () => { start.hidden = true; ask.hidden = false; no.focus(); });
+  no.addEventListener("click", close);
+  ask.addEventListener("keydown", event => { if (event.key === "Escape") close(); });
+  sure.addEventListener("click", async () => { if (await action([sure, no])) close(); });
+  return box;
+}
+const MODEL_WORDS = { downloading: "Downloading", loading: "Loading onto the machines", ready: "Ready. Members can chat.",
+  waiting: "Waiting for enough machines. Accept more, or pick a smaller file.", failed: "The model could not start." };
+$("stop-box").append(confirmed("Stop the model", "Stop the model? Chats stop until you start one again.",
+  "Stop it", buttons => send("/api/stop", {}, buttons)));
+renderers.push(s => {
+  const model = s.model, busy = model && (model.state === "downloading" || model.state === "loading");
+  setText($("model-name"), model ? model.name : "No model chosen yet");
+  setText($("model-detail"), model ? [model.quant, model.file, model.size_gb && model.size_gb + " GB"].filter(Boolean).join(" · ") : "");
+  setText($("model-state"), !model ? "Pick one below."
+    : MODEL_WORDS[model.state] + (busy ? ": " + Math.round(model.progress * 100) + "%" : ""));
+  $("model-progress").hidden = !busy;
+  if (busy) $("model-progress").value = model.progress;
+  setText($("model-error"), (model && model.error) || "");
+  $("stop-box").hidden = !model;
+});
 // start
 addEventListener("hashchange", login);
 login();
