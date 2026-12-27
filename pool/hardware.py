@@ -1,7 +1,11 @@
 """What this machine has: GPUs, memory, cable or Wi-Fi, power."""
+import json
+import math
 import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
-from pool.planner import Device
+from pool.planner import Device, Machine
 
 # Memory bandwidth in GB/s from the makers' specifications: (desktop, laptop).
 _GEFORCE = {
@@ -79,3 +83,62 @@ def devices_from(listed: list[tuple[str, str, int, int]]) -> list[tuple[Device, 
     found.sort(key=lambda e: [n for n, *_ in listed].index(e[0].name))
     cards = [e for e in found if not is_integrated(e[1], e[0].kind) or e[0].kind == "metal"]
     return cards or found
+
+
+def _gigabytes(size: int) -> int:
+    """Memory as it is sold: a card that reports a little under 12 GiB is a 12 GB card."""
+    return math.ceil(size / (1 << 30) - 0.05)
+
+
+def _short(about: str) -> str:
+    about = re.sub(r"\([^)]*\)|NVIDIA |GeForce |AMD (?=Radeon RX)| GPU$", "", about)
+    return " ".join(about.split())
+
+
+@dataclass
+class Hardware:
+    """One computer, as the pool sees it. Sizes are bytes, bandwidth GB/s."""
+
+    os: str
+    cpu: str
+    ram_total: int
+    ram_free: int
+    ram_bandwidth: float
+    shared: bool
+    devices: list[Device]
+    link: str
+    mbps: float
+    plugged: bool | None
+    disk_free: int
+    names: list[str] = field(default_factory=list)  # the GPUs' descriptions, in the order of devices
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Hardware":
+        return cls(**{**data, "devices": [Device(**d) for d in data["devices"]]})
+
+    def summary(self) -> str:
+        """Like "RTX 3060, 12 GB"."""
+        if not self.names:
+            return f"CPU only, {_gigabytes(self.ram_total)} GB"
+        names = [_short(n) for n in self.names]
+        if len(set(names)) == 1:
+            what = names[0] if len(names) == 1 else f"{len(names)}x {names[0]}"
+        else:
+            what = " + ".join(names)
+        if self.shared:
+            return f"{what}, {_gigabytes(self.ram_total)} GB shared"
+        return f"{what}, {sum(_gigabytes(d.total) for d in self.devices)} GB"
+
+    def to_machine(self, id: str, name: str, rtt_ms: float) -> Machine:
+        return Machine(
+            id, name, tuple(self.devices), self.ram_free, self.ram_bandwidth,
+            link=self.link, rtt_ms=rtt_ms, mbps=self.mbps, shared=self.shared,
+        )
+
+
+def load_override(path: Path) -> Hardware:
+    """Hardware read from a JSON file instead of looked up."""
+    return Hardware.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))

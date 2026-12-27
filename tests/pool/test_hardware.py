@@ -1,7 +1,9 @@
+import json
+
 import pytest
 
 from pool import engine, hardware
-from pool.planner import Device
+from pool.planner import Device, Machine
 
 
 @pytest.mark.parametrize(
@@ -85,3 +87,47 @@ def test_a_card_seen_twice_is_kept_once():
   Vulkan1: Intel(R) Arc(TM) A770 Graphics (DG2) (16288 MiB, 16000 MiB free)
 """)
     assert [d.name for d in found] == ["CUDA0", "Vulkan1"]
+
+
+def computer(*gpus: tuple[str, str, int], shared: bool = False, ram: int = 32 * GiB - (500 << 20)) -> hardware.Hardware:
+    """gpus: (description, kind, MiB of memory)."""
+    devices = [Device(f"G{i}", kind, mib << 20, mib << 20, 100) for i, (_, kind, mib) in enumerate(gpus)]
+    return hardware.Hardware("Linux", "test cpu", ram, ram // 2, 50, shared, devices or [Device("CPU", "cpu", ram, ram // 2, 50)],
+                             "wired", 1000, None, 10**11, [about for about, _, _ in gpus])
+
+
+@pytest.mark.parametrize(
+    "machine, words",
+    [
+        (computer(("NVIDIA GeForce RTX 3060", "cuda", 12288)), "RTX 3060, 12 GB"),
+        (computer(("NVIDIA GeForce RTX 4090 Laptop GPU", "cuda", 16376)), "RTX 4090 Laptop, 16 GB"),
+        (computer(*[("NVIDIA GeForce RTX 3090", "cuda", 24564)] * 2), "2x RTX 3090, 48 GB"),
+        (computer(("NVIDIA GeForce RTX 3090", "cuda", 24564), ("NVIDIA GeForce RTX 3060", "cuda", 12288)),
+         "RTX 3090 + RTX 3060, 36 GB"),
+        (computer(("Apple M3 Pro", "metal", 27648), shared=True, ram=36 * GiB), "Apple M3 Pro, 36 GB shared"),
+        (computer(("Intel(R) Iris(R) Xe Graphics (ADL GT2)", "vulkan", 16000), shared=True), "Intel Iris Xe Graphics, 32 GB shared"),
+        (computer(shared=True), "CPU only, 32 GB"),
+    ],
+)
+def test_summary(machine, words):
+    assert machine.summary() == words
+
+
+def test_hardware_survives_being_written_down(tmp_path):
+    machine = computer(("Apple M3 Pro", "metal", 27648), shared=True)
+    assert hardware.Hardware.from_dict(json.loads(json.dumps(machine.to_dict()))) == machine
+    (tmp_path / "hw.json").write_text(json.dumps(machine.to_dict()))
+    assert hardware.load_override(tmp_path / "hw.json") == machine
+
+
+def test_an_override_without_gpu_names_still_loads(tmp_path):
+    data = computer(shared=True).to_dict()
+    del data["names"]
+    (tmp_path / "hw.json").write_text(json.dumps(data))
+    assert hardware.load_override(tmp_path / "hw.json").summary() == "CPU only, 32 GB"
+
+
+def test_to_machine():
+    hw = computer(("NVIDIA GeForce RTX 3060", "cuda", 12288))
+    machine = hw.to_machine("abc", "Asha's laptop", 0.7)
+    assert machine == Machine("abc", "Asha's laptop", tuple(hw.devices), hw.ram_free, 50, "wired", 0.7, 1000, True, False)
