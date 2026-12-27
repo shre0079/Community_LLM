@@ -713,3 +713,28 @@ async def test_each_token_crosses_to_a_helper_without_the_whole_vocabulary(engin
         assert 0.9 <= turns <= 1.1
     for server in counters[0].servers + counters[1].servers:
         server.close()
+
+
+async def test_real_engines_die_when_the_app_is_killed(engine_dir, tiny_model, tmp_path):
+    script = f"""
+import asyncio
+from pool import engine
+async def main():
+    helper = engine.Helper(r"{engine_dir}", r"{tmp_path / 'h'}")
+    lead = engine.Lead(r"{engine_dir}", r"{tmp_path / 'l'}")
+    await helper.start()
+    await lead.start(lambda port: ["-m", r"{tiny_model}", "--port", str(port), "-c", "512", "-dev", "none"])
+    await lead.wait_ready(60)
+    print(helper.pid, lead.pid, flush=True)
+    await asyncio.sleep(60)
+asyncio.run(main())
+"""
+    app = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True, cwd=ROOT)
+    try:
+        pids = [int(p) for p in app.stdout.readline().split()]
+        assert len(pids) == 2 and not any(map(gone, pids))
+        app.kill()
+        app.wait()
+        await until(lambda: all(map(gone, pids)))
+    finally:
+        app.kill()
