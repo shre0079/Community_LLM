@@ -1,4 +1,5 @@
 import hashlib
+import os
 
 import aiohttp
 import pytest
@@ -23,6 +24,7 @@ class Hub:
         self.ignore_range = False
         self.cut_after: int | None = None
         self.page = 2
+        self.busy: list[int] = []  # statuses to answer with before the real answer
 
     def add(self, path: str, data: bytes) -> str:
         self.files[path] = data
@@ -45,6 +47,8 @@ class Hub:
         data = self.files[request.match_info["path"]]
         wanted = request.headers.get("Range")
         self.ranges.append(wanted)
+        if self.busy:
+            return web.Response(status=self.busy.pop(0))
         status, headers, start = 200, {}, 0
         if wanted and not self.ignore_range:
             first, last = wanted.removeprefix("bytes=").split("-")
@@ -204,6 +208,28 @@ async def test_a_wrong_file_is_deleted(hub, session, tmp_path, served):
     with pytest.raises(ValueError):
         await download(session, file, tmp_path / "m.gguf", base=hub.base)
     assert list(tmp_path.iterdir()) == []
+
+
+async def test_a_busy_server_is_worth_another_try_and_a_missing_file_is_not(hub, session, tmp_path):
+    sha = hub.add("M-Q8_0.gguf", b"x" * 1000)
+    file, dest = ModelFile(REPO, SHA, "M-Q8_0.gguf", 1000, sha, "Q8_0", 8.0, ""), tmp_path / "m.gguf"
+    for status in (429, 500, 503):
+        hub.busy = [status]
+        with pytest.raises(ConnectionError):
+            await download(session, file, dest, base=hub.base)
+    hub.busy = [404]
+    with pytest.raises(Exception) as caught:
+        await download(session, file, dest, base=hub.base)
+    assert not isinstance(caught.value, ConnectionError)
+    assert await download(session, file, dest, base=hub.base) == dest
+
+
+def test_using_a_model_does_not_make_it_look_changed(tmp_path):
+    path = tmp_path / "m.gguf"
+    path.write_bytes(b"x")
+    os.utime(path, (1000, 2000))
+    catalog.mark_used(path)
+    assert path.stat().st_atime > 10**9 and path.stat().st_mtime == 2000
 
 
 async def test_a_stale_file_is_replaced(hub, session, tmp_path):
