@@ -1,4 +1,5 @@
 """Decides which machines hold which layers."""
+from bisect import bisect_left
 from dataclasses import dataclass
 from itertools import combinations
 
@@ -157,6 +158,32 @@ def _split(ordered: list[Machine], lead: Machine, costs: list[int], info: ModelI
     return counts if low == high else None
 
 
+def _can_spill(machine: Machine) -> bool:
+    return not machine.shared and all(d.kind != "cpu" for d in machine.devices)
+
+
+def _spilled(machine: Machine, info: ModelInfo, ctx: int, slots: int) -> Line | None:
+    """One machine that keeps as few of the first layers as possible in system memory.
+
+    A mixture moves only their experts; a dense model moves the whole layer and its chat memory.
+    """
+    costs = _layer_costs(info, ctx, slots)
+    moved = list(info.expert_bytes) if info.mixture else costs
+    most = info.layers if info.mixture else info.layers - 1
+
+    def fill(spill: int) -> list[int] | None:
+        left = [c - moved[i] if i < spill else c for i, c in enumerate(costs)]
+        counts = _fill_machine(machine, left, info, is_lead=True)
+        return counts if counts is not None and sum(counts) == len(left) else None
+
+    if fill(most) is None:
+        return None
+    spill = bisect_left(range(most), True, lo=1, key=lambda s: fill(s) is not None)
+    if sum(moved[:spill]) > max(0, int(machine.ram_free * 0.9) - _room(info)):
+        return None
+    return _build([(machine.id, fill(spill))], spill, [machine], info)
+
+
 def _line(group: tuple[Machine, ...], info: ModelInfo, ctx: int, slots: int) -> Line | None:
     """The line these machines form, led by the fastest one that can, or None."""
     if len(group) > 1 and any(m.link == "wifi" for m in group):
@@ -167,6 +194,8 @@ def _line(group: tuple[Machine, ...], info: ModelInfo, ctx: int, slots: int) -> 
         if lead.can_lead and (counts := _split(ordered, lead, costs, info)):
             helpers = [(m.id, counts[m.id]) for m in ordered if m is not lead]
             return _build([*helpers, (lead.id, counts[lead.id])], 0, list(group), info)
+    if len(group) == 1 and group[0].can_lead and _can_spill(group[0]):
+        return _spilled(group[0], info, ctx, slots)
     return None
 
 

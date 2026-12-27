@@ -143,3 +143,34 @@ def test_two_copies_win_over_the_single_fastest_group():
     lines = plan(pool, small()).lines
     assert [set(line.machines) for line in lines] in ([{"f1", "s1"}, {"f2", "s2"}], [{"f1", "s2"}, {"f2", "s1"}])
     assert set(plan(pool, small(), copies=1).lines[0].machines) == {"f1", "f2"}
+
+
+def test_a_machine_working_alone_may_use_system_memory():
+    pc = machine("pc", 8, ram=32)  # 6.7 GB of 10 fits the GPU
+    (line,) = plan([pc], small()).lines
+    assert line.spill == 4 and line.layers_of("pc") == 10
+    assert line.ms > 1.5 * alone(machine("big", 24), small())
+
+
+def test_a_mixture_moves_only_experts_so_more_layers_spill():
+    info = small(experts=256, experts_used=8, expert_bytes=(GB // 2,) * 10)
+    (line,) = plan([machine("pc", 8, ram=32)], info).lines
+    assert line.spill == 7  # 10 GB - 7 x 0.5 GB fits in 6.7 GB
+
+
+def test_no_spill_without_enough_system_memory_or_on_shared_memory():
+    assert not plan([machine("pc", 8, ram=3)], small()).lines
+    assert not plan([machine("mac", 8, ram=32, shared=True)], small()).lines
+    assert not plan([machine("cpu", 8, ram=32, kind="cpu")], small()).lines
+
+
+def test_a_group_never_spills():
+    lines = plan([machine("a", 5, ram=64), machine("b", 8, ram=64)], small(), copies=1).lines
+    assert lines[0].spill == 0 and len(lines[0].machines) == 2
+
+
+def test_laptop_with_spill_matches_published_measurement():
+    laptop = machine("laptop", 8, 300, ram=32)
+    (line,) = plan([laptop], Q4, CTX, SLOTS).lines
+    assert line.spill > 0
+    near("8 GB RTX laptop + 32 GB RAM", line.ms, 32.8)
