@@ -84,6 +84,11 @@ tr.chosen td{background:var(--panel)}
 @media(max-width:820px){thead{display:none}table,tbody,tr,td{display:block}tr{border-top:1px solid var(--rule);padding:8px 0}
 td{border:0;padding:2px 6px;display:grid;grid-template-columns:8.5em 1fr;gap:8px}td::before{content:attr(data-l);color:var(--soft);font-size:14px}
 td:first-child{display:block}td:first-child::before{content:none}}
+.card.machine{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.card.machine p{margin:0}
+.card.machine.away{border-color:var(--coral)}
+.trust{display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer}
+.trust input{width:22px;height:22px;min-height:0;accent-color:var(--btn)}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -143,6 +148,11 @@ td:first-child{display:block}td:first-child::before{content:none}}
 <span id="replace-text"></span>
 <button type="button" class="bad" id="replace-yes">Change model</button><button type="button" class="quiet" id="replace-no">Keep the current one</button>
 </div>
+</section>
+<section aria-labelledby="machines-title">
+<h2 id="machines-title">Machines</h2>
+<p class="soft" id="no-machines">No machines have joined yet.</p>
+<div class="cards" id="machines"></div>
 </section>
 </main>
 <script nonce="__NONCE__">
@@ -555,6 +565,44 @@ $("find").addEventListener("submit", event => {
   showFiles(typed);
 });
 $("ctx").addEventListener("change", () => { if (picker.repo) showFiles(picker.repo); });
+const LINKS = { wired: "Cable", wifi: "Wi-Fi" };
+function roleWords(m) {
+  if (!m.online) return "Offline";
+  if (m.role === "lead") return "Leads line " + m.line;
+  if (m.role === "helper") return "Sharing in line " + m.line;
+  return "Spare";
+}
+function machineCard(machine) {
+  const trust = el("input", { type: "checkbox" });
+  trust.addEventListener("change", async () => {
+    if (!await send("/api/trust", { id: machine.id, trusted: trust.checked }, [trust])) trust.checked = !trust.checked;
+  });
+  const remove = confirmed("Remove", "Remove " + machine.name + "? It will have to ask to join again.",
+    "Remove it", buttons => send("/api/remove", { id: machine.id }, buttons));
+  return el("article", { class: "card machine" },
+    el("h3", { class: "name" }),
+    el("p", { class: "role" }),
+    el("p", { class: "soft what" }),
+    el("p", { class: "soft memory" }),
+    el("span", { class: "tag warn" }),
+    el("label", { class: "trust" }, trust, el("span", {}, "Trusted machine")),
+    remove);
+}
+renderers.push(s => {
+  $("no-machines").hidden = !!s.members.length;
+  keyed($("machines"), s.members, m => m.id, machineCard, (card, m) => {
+    card.classList.toggle("away", !m.online);
+    setText(card.querySelector(".name"), m.name);
+    setText(card.querySelector(".role"), roleWords(m));
+    setText(card.querySelector(".what"), [m.summary, m.os, LINKS[m.link]].filter(Boolean).join(" · "));
+    setText(card.querySelector(".memory"), m.total_gb ? "GPU memory: " + m.free_gb + " GB free of " + m.total_gb + " GB" : "");
+    const warn = card.querySelector(".warn");
+    warn.hidden = !m.warn;
+    setText(warn, m.warn || "");
+    const trust = card.querySelector("input[type=checkbox]");
+    if (!trust.disabled) trust.checked = m.trusted;
+  });
+});
 // start
 addEventListener("hashchange", login);
 login();

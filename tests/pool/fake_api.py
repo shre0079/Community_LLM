@@ -187,6 +187,10 @@ class Manager(Fake):
             state["pending"].remove(machine)
             if path == "/api/accept":
                 state["members"].append(member(machine["id"], machine["name"]))
+        elif path == "/api/remove":
+            state["members"] = [m for m in state["members"] if m["id"] != body["id"]]
+        elif path == "/api/trust":
+            next(m for m in state["members"] if m["id"] == body["id"])["trusted"] = body["trusted"]
         elif path == "/api/model":
             name = body.get("local") or body["repo"].split("/")[1]
             state["model"] = model_state(name=name, state="downloading", progress=0.1)

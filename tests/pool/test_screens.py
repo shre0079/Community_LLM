@@ -290,3 +290,32 @@ def test_a_file_on_this_computer_can_be_used(page, manager, path):
     page.get_by_role("button", name="Use this model").click()
     expect(page.locator("#current")).to_contain_text("Downloading")
     assert manager.called("/api/model") == [{"local": path, "ctx": 32768, "slots": 2}]
+
+
+def test_machines_list_shows_link_memory_warnings_and_trust(page, manager):
+    manager.state["members"] = [member("a", "Asha's laptop", link="wifi", warn="On battery", trusted=True),
+                                member("b", "Ben's PC", line=1, role="lead")]
+    open_manager(page, manager)
+    asha = page.locator("#machines article").filter(has_text="Asha's laptop")
+    for text in ("Wi-Fi", "10.1 GB free of 12.0 GB".replace("12.0", "12"), "On battery", "Spare"):
+        expect(asha).to_contain_text(text)
+    expect(asha.get_by_label("Trusted machine")).to_be_checked()
+    ben = page.locator("#machines article").filter(has_text="Ben's PC")
+    expect(ben).to_contain_text("Cable")
+    expect(ben).to_contain_text("Leads line 1")
+    ben.get_by_label("Trusted machine").check()
+    expect(ben.get_by_label("Trusted machine")).to_be_enabled()
+    assert manager.called("/api/trust") == [{"id": "b", "trusted": True}]
+
+
+def test_removing_a_machine_asks_first(page, manager):
+    manager.state["members"] = [member("a", "Asha's laptop")]
+    open_manager(page, manager)
+    card = page.locator("#machines article")
+    card.get_by_role("button", name="Remove", exact=True).click()
+    expect(card).to_contain_text("Remove Asha's laptop?")
+    page.wait_for_timeout(1100)  # a refresh must not close the question
+    assert manager.called("/api/remove") == []
+    card.get_by_role("button", name="Remove it").click()
+    expect(card).to_have_count(0)
+    assert manager.called("/api/remove") == [{"id": "a"}]
