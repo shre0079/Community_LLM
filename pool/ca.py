@@ -3,6 +3,7 @@ import datetime
 import hashlib
 import os
 import re
+import ssl
 import tempfile
 from pathlib import Path
 from typing import NamedTuple
@@ -202,3 +203,36 @@ def check_ca(ca_pem: bytes, fingerprint: str) -> None:
     """Raises ValueError unless ca_pem is the authority named in the pool link."""
     if _only_certificate(ca_pem).fingerprint(hashes.SHA256()).hex() != fingerprint.lower():
         raise ValueError("This is not the pool named in the link. Check the link with your manager.")
+
+
+def _context(protocol: int, ca_pem: bytes) -> ssl.SSLContext:
+    """TLS 1.3 that trusts this pool's authority and nothing else."""
+    context = ssl.SSLContext(protocol)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_verify_locations(cadata=_only_certificate(ca_pem).public_bytes(serialization.Encoding.DER))
+    return context
+
+
+def server_context(ca_pem: bytes, cert_path: Path, key_path: Path, require_client: bool) -> ssl.SSLContext:
+    """Call load_cert_chain on the result again after renewing the certificate."""
+    context = _context(ssl.PROTOCOL_TLS_SERVER, ca_pem)
+    context.load_cert_chain(cert_path, key_path)
+    context.verify_mode = ssl.CERT_REQUIRED if require_client else ssl.CERT_OPTIONAL
+    context.num_tickets = 0  # a resumed session would skip checking the certificate again
+    return context
+
+
+def client_context(ca_pem: bytes, cert_path: Path | None = None, key_path: Path | None = None) -> ssl.SSLContext:
+    """Accepts any certificate of this pool, so the caller must check peer_id."""
+    context = _context(ssl.PROTOCOL_TLS_CLIENT, ca_pem)
+    context.check_hostname = False
+    if cert_path:
+        context.load_cert_chain(cert_path, key_path)
+    return context
+
+
+def peer_id(ssl_object) -> str | None:
+    """The member id in the other side's verified certificate, if it showed one."""
+    certificate = ssl_object.getpeercert() or {}
+    ids = [v[5:] for k, v in certificate.get("subjectAltName", ()) if k == "URI" and v.startswith("pool:")]
+    return ids[0] if len(ids) == 1 else None

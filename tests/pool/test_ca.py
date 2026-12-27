@@ -1,14 +1,16 @@
+import asyncio
 import base64
 import datetime
 import os
 import re
+import ssl
 import stat
 
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from pool import ca
@@ -184,3 +186,114 @@ def test_check_ca(authority, tmp_path):
     for pem in (other.ca_pem, b"junk", authority.ca_pem + other.ca_pem):
         with pytest.raises(ValueError):
             ca.check_ca(pem, authority.fingerprint)
+
+
+def identity(authority, folder, member_id, hours=24, key=None):
+    key_path, cert_path = folder / f"{member_id}.key", folder / f"{member_id}.pem"
+    key = key or ca.load_or_create_key(key_path)
+    cert_path.write_bytes(authority.issue(ca.make_csr(key), member_id, hours))
+    return cert_path, key_path
+
+
+async def meet(server_ctx, client_ctx):
+    """Returns (who the server saw, who the client saw), or raises if either side refuses."""
+    seen = asyncio.get_running_loop().create_future()
+
+    async def serve(reader, writer):
+        seen.set_result(ca.peer_id(writer.get_extra_info("ssl_object")))
+        writer.write(b"hi")
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0, ssl=server_ctx)
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1], ssl=client_ctx)
+        try:
+            if await reader.read(2) != b"hi":
+                raise ConnectionError("turned away")
+            assert writer.get_extra_info("ssl_object").version() == "TLSv1.3"
+            return await seen, ca.peer_id(writer.get_extra_info("ssl_object"))
+        finally:
+            writer.close()
+    finally:
+        server.close()
+
+
+@pytest.fixture
+def server(authority, tmp_path):
+    return ca.server_context(authority.ca_pem, *identity(authority, tmp_path, "manager"), require_client=True)
+
+
+async def test_both_sides_learn_who_the_other_is(authority, server, tmp_path):
+    client = ca.client_context(authority.ca_pem, *identity(authority, tmp_path, "abc"))
+    assert await meet(server, client) == ("abc", "manager")
+
+
+async def test_certificate_is_optional_only_when_asked(authority, server, tmp_path):
+    anonymous = ca.client_context(authority.ca_pem)
+    with pytest.raises(OSError):
+        await meet(server, anonymous)
+    open_door = ca.server_context(authority.ca_pem, *identity(authority, tmp_path, "manager"), require_client=False)
+    assert await meet(open_door, anonymous) == (None, "manager")
+
+
+@pytest.mark.parametrize("require", [True, False])
+async def test_certificate_from_another_authority_is_refused(authority, tmp_path, require):
+    other = ca.Authority.load_or_create(tmp_path / "other", "Lab")
+    (tmp_path / "fake").mkdir()
+    stranger = identity(other, tmp_path / "fake", "abc")
+    mine = ca.server_context(authority.ca_pem, *identity(authority, tmp_path, "manager"), require_client=require)
+    with pytest.raises(OSError):
+        await meet(mine, ca.client_context(authority.ca_pem, *stranger))
+    theirs = ca.server_context(other.ca_pem, *identity(other, tmp_path / "fake", "manager"), require_client=require)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        await meet(theirs, ca.client_context(authority.ca_pem))
+
+
+async def test_expired_certificates_are_refused(authority, server, tmp_path):
+    with pytest.raises(OSError):
+        await meet(server, ca.client_context(authority.ca_pem, *identity(authority, tmp_path, "abc", hours=-0.05)))
+    stale = ca.server_context(authority.ca_pem, *identity(authority, tmp_path, "manager", hours=-0.05), require_client=False)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        await meet(stale, ca.client_context(authority.ca_pem))
+
+
+async def test_a_member_cannot_make_certificates(authority, server, tmp_path):
+    member_pem, member_key = identity(authority, tmp_path, "abc")
+    signer = ca.load_or_create_key(member_key)
+    forged_key = ca.new_key()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    forged = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([]))
+        .issuer_name(x509.load_pem_x509_certificate(member_pem.read_bytes()).subject)
+        .public_key(forged_key.public_key())
+        .serial_number(1)
+        .not_valid_before(now - datetime.timedelta(minutes=1))
+        .not_valid_after(now + datetime.timedelta(hours=1))
+        .add_extension(x509.SubjectAlternativeName([x509.UniformResourceIdentifier("pool:manager")]), True)
+        .sign(signer, hashes.SHA256())
+    )
+    chain, key_path = tmp_path / "forged.pem", tmp_path / "forged.key"
+    chain.write_bytes(forged.public_bytes(Encoding.PEM) + member_pem.read_bytes())
+    key_path.write_bytes(forged_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    with pytest.raises(OSError):
+        await meet(server, ca.client_context(authority.ca_pem, chain, key_path))
+
+
+async def test_renewed_certificate_is_used_by_new_connections(authority, server, tmp_path):
+    cert, key = identity(authority, tmp_path, "abc", hours=-0.05)
+    client = ca.client_context(authority.ca_pem, cert, key)
+    with pytest.raises(OSError):
+        await meet(server, client)
+    identity(authority, tmp_path, "abc")
+    client.load_cert_chain(cert, key)
+    assert await meet(server, client) == ("abc", "manager")
+
+    identity(authority, tmp_path, "manager", hours=-0.05)
+    server.load_cert_chain(tmp_path / "manager.pem", tmp_path / "manager.key")
+    with pytest.raises(ssl.SSLCertVerificationError):
+        await meet(server, client)
+
+
+def test_no_session_tickets_so_every_connection_shows_a_certificate(server):
+    assert server.num_tickets == 0
