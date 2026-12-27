@@ -1,5 +1,5 @@
 from pool.gguf import ModelInfo
-from pool.planner import Device, Line, Machine, Placement, line_bytes, plan, token_ms
+from pool.planner import Device, Line, Machine, Placement, line_bytes, plan, read_ms, token_ms
 
 GB = 10**9
 CTX, SLOTS = 8192, 2
@@ -185,3 +185,12 @@ def test_running_lines_are_never_changed():
     assert result.spare == ("d",)
     full = plan(pool, small(), keep=result.lines)
     assert full.lines == result.lines
+
+
+def test_reading_a_prompt_is_quicker_per_token_than_writing_and_pays_the_network():
+    pool = [machine("a", 8, 100), machine("b", 8, 100)]
+    (line,) = plan(pool, small()).lines
+    assert read_ms(line, pool, small(), 0) == 0
+    assert read_ms(line, pool, small(), 4000) < 4000 * line.ms
+    slow = [machine("a", 8, 100, mbps=100), machine("b", 8, 100, mbps=100)]
+    assert read_ms(line, slow, small(), 4000) > read_ms(line, pool, small(), 4000)

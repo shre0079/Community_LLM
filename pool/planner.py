@@ -9,6 +9,8 @@ from pool.gguf import ModelInfo
 EFFICIENCY = 0.6  # share of a device's memory bandwidth that a reply really gets
 BASE_MS = 2.5  # fixed work per token
 HOP_MS = 2.0  # software cost of each extra machine, on top of its network round trip
+READ_BATCH = 512
+READ_SPEEDUP = 8  # prompt tokens are read together, far faster than replies are written (not calibrated)
 MAX_SPLIT = 4
 EXTRA_MACHINE_COST = 0.05  # each extra machine must make replies this much faster: it can fail too
 WORKING_ROOM = 500_000_000  # kept free on every GPU for scratch buffers
@@ -272,3 +274,15 @@ def token_ms(line: Line, machines: list[Machine], info: ModelInfo) -> float:
         for h in line.machines[:-1]
     )
     return BASE_MS + _device_ms(line, by_id, info) + hops
+
+
+def read_ms(line: Line, machines: list[Machine], info: ModelInfo, tokens: int) -> float:
+    """Rough time to read a prompt: batches are far quicker per token than writing."""
+    by_id = {m.id: m for m in machines}
+    weights = tokens * _device_ms(line, by_id, info) / READ_SPEEDUP
+    batches = -(-tokens // READ_BATCH)
+    hops = sum(
+        batches * (HOP_MS + by_id[h].rtt_ms) + _transfer_ms(tokens * info.hidden * 4, by_id[h], by_id[line.lead])
+        for h in line.machines[:-1]
+    )
+    return weights + hops
