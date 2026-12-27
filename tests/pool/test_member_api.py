@@ -74,13 +74,15 @@ class FakeManager:
         self.asked.append((request.path, await request.json()))
         if self.status != 200:
             return web.json_response({"error": "Too busy."}, status=self.status)
-        kind = "text/event-stream" if self.asked[-1][1].get("stream") else "application/json"
-        answer = web.StreamResponse(headers={"Content-Type": kind})
+        answer = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
         await answer.prepare(request)
+        lines = [{"raw": self.tool_reply[n : n + 1000].decode("latin-1")} for n in range(0, len(self.tool_reply), 1000)]
+        if not self.tool_cut:
+            lines.append({"error": self.problem, "status": 503} if self.problem else {"end": "stop"})
+        data = b"".join(json.dumps(e).encode() + b"\n" for e in [*self.before, *lines])
         if self.hang:
-            await self.wait_to_be_left(answer, self.tool_reply)
-        for n in range(0, len(self.tool_reply), 1000):
-            await answer.write(self.tool_reply[n : n + 1000])
+            await self.wait_to_be_left(answer, data)
+        await answer.write(data)
         if self.tool_cut:
             await asyncio.sleep(0.01)
             request.transport.close()
@@ -337,6 +339,30 @@ async def test_a_tool_reply_that_is_cut_off_does_not_pass_as_whole(rig):
     with pytest.raises(aiohttp.ClientError):
         async with rig.post(ask(tools=[{}], stream=True)) as answer:
             await answer.read()
+
+
+async def test_a_waiting_tool_request_is_kept_awake_and_can_still_fail(rig):
+    rig.manager.before, rig.manager.problem = [{"wait": True}, {"wait": True}], "No machine came back."
+    async with rig.post(ask(tools=[{}])) as answer:  # a plain answer can still carry the right status
+        assert answer.status == 503 and "No machine" in (await answer.json())["error"]
+    async with rig.post(ask(tools=[{}], stream=True)) as answer:
+        assert answer.status == 200
+        text = await answer.text()
+    assert text.count(": waiting") == 2 and "No machine came back." in text and text.endswith("data: [DONE]\n\n")
+
+
+async def test_waiting_never_lands_inside_a_tool_reply(rig):
+    rig.manager.before, rig.manager.tool_reply = [{"raw": "data: {"}, {"wait": True}], b"}\n\n"
+    async with rig.post(ask(tools=[{}], stream=True)) as answer:
+        assert await answer.read() == b"data: {}\n\n"
+
+
+async def test_a_tool_reply_that_fails_half_way_does_not_pass_as_whole(rig):
+    rig.manager.tool_reply, rig.manager.problem = b"data: half", "The machine left."
+    for stream in (True, False):
+        with pytest.raises(aiohttp.ClientError):
+            async with rig.post(ask(tools=[{}], stream=stream)) as answer:
+                await answer.read()
 
 
 @pytest.mark.parametrize("body", [ask(stream=True), ask(), ask(stream=True, tools=[{}])])

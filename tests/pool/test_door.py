@@ -288,6 +288,45 @@ async def test_another_app_version_is_not_used_and_is_warned(house):
         assert station.trouble is None
 
 
+@pytest.mark.parametrize("odd", [
+    {"port": "22"}, {"port": 0}, {"port": 99999}, {"free_now": -1}, {"free_now": 1e400}, {"free_now": "x"},
+    {"hardware": {}}, {"hardware": None}, {"hardware": {**hardware_dict(), "ram_total": float("nan")}},
+    {"hardware": {**hardware_dict(), "devices": "CUDA0"}}, {"warn": {"a": 1}},
+])
+async def test_odd_news_from_a_machine_never_breaks_the_managers_screen(house, odd):
+    machine = await house.member()
+    async with connected(house, machine) as (link, _):
+        await link.tell("status", **status_news())
+        await until(lambda: machine.id in house.manager.stations)
+        await link.tell("status", **{**status_news(), **odd})
+        await link.tell("status", **{**status_news(), "warn": "On battery"})
+        station = house.manager.stations[machine.id]
+        await until(lambda: station.trouble == "On battery")  # still listening
+        json.dumps(house.manager.state(), allow_nan=False)
+        assert isinstance(station.port, int) and 0 < station.port < 65536
+
+
+async def test_a_copied_machine_folder_is_noticed(house):
+    machine = await house.member("PC")
+    for _ in range(6):  # two apps with one identity push each other out again and again
+        ws = await machine.session.ws_connect(house.url + "/ws")
+    await until(lambda: any("two computers" in e["text"] for e in house.manager.state()["events"]))
+    await ws.close()
+
+
+async def test_tool_replies_travel_as_events_and_keep_every_byte(house):
+    class Raw(FakeEngine):
+        async def raw(self, body):
+            yield bytes(range(256))
+            yield b"\n\n"
+
+    house.serve(Raw())
+    machine = await house.member()
+    events = await machine.events("/tools", ask(tools=[{"type": "function"}]))
+    assert "".join(e.get("raw", "") for e in events).encode("latin-1") == bytes(range(256)) + b"\n\n"
+    assert events[-1] == {"end": "stop"}
+
+
 @pytest.fixture
 def model(house, tmp_path):
     data = bytes(range(256)) * 4096

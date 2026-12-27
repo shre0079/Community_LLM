@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 
 PATIENCE = 600  # seconds to keep trying when the manager disappears during a reply
 SILENCE = 20  # the manager says something at least every few seconds
+WAITING = b": waiting for a machine\n\n"
+CANNOT_RESUME = object()
 NO_MANAGER = "The manager's computer does not answer. Ask the manager to check it."
 
 
@@ -42,7 +44,8 @@ def app(agent: "Agent") -> web.Application:
         if agent.status != "accepted":
             raise Problem("The manager has not accepted this machine.", 403)
         if body.get("tools") or any(isinstance(m, dict) and m.get("role") == "tool" for m in body.get("messages") or []):
-            return await _pass_tools(agent, request, body)
+            async with contextlib.aclosing(replies(agent, body, "/tools")) as events:
+                return await _pass_tools(request, body, events)
         async with contextlib.aclosing(replies(agent, body)) as events:
             return await (_stream if body.get("stream") else _whole)(request, body, events)
 
@@ -54,13 +57,14 @@ def app(agent: "Agent") -> web.Application:
     return it
 
 
-async def replies(agent: "Agent", body: dict) -> AsyncIterator[dict]:
+async def replies(agent: "Agent", body: dict, path: str = "/chat") -> AsyncIterator[dict]:
     """The manager's events for one reply. If the connection breaks, asks for the rest once it is back."""
-    path, ask, chat, seen, lost_since = "/chat", body, None, 0, None
+    ask, chat, seen, lost_since = body, None, 0, None
     while True:
         try:
             async with agent.session.post(
-                agent.manager_url + path, json=ask, timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=SILENCE)
+                agent.manager_url + path, json=ask, allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=SILENCE),
             ) as answer:
                 if answer.status != 200:
                     raise Problem((await answer.json()).get("error", "The manager could not answer."), answer.status)
@@ -71,12 +75,16 @@ async def replies(agent: "Agent", body: dict) -> AsyncIterator[dict]:
                         chat = event["start"]
                         if path == "/resume":
                             continue
+                    if "raw" in event:
+                        chat = CANNOT_RESUME
                     seen += len(event.get("text", ""))
                     yield event
                     if "end" in event or "error" in event:
                         return
             raise ConnectionError("cut off")
         except (aiohttp.ClientError, ConnectionError, asyncio.TimeoutError, ValueError) as e:
+            if chat is CANNOT_RESUME:
+                raise ConnectionResetError("the manager left during a reply with tools") from e
             now = time.monotonic()
             if lost_since is None:
                 if isinstance(e, aiohttp.ClientConnectorError) and not chat:
@@ -156,7 +164,7 @@ async def _stream(request: web.Request, body: dict, events: AsyncIterator[dict])
                 start = event
                 await send({"role": "assistant", "content": ""})
             elif kind == "wait":
-                await answer.write(b": waiting for a machine\n\n")
+                await answer.write(WAITING)
             elif kind == "end":
                 await send({}, event["end"])
                 if (body.get("stream_options") or {}).get("include_usage"):
@@ -166,22 +174,32 @@ async def _stream(request: web.Request, body: dict, events: AsyncIterator[dict])
     except Problem as e:
         if not answer.prepared:
             raise
-        await answer.write(b"data: " + json.dumps({"error": {"message": str(e), "code": e.status}}).encode() + b"\n\n")
+        await answer.write(_sse_error(str(e), e.status))
     await answer.write(b"data: [DONE]\n\n")
     return answer
 
 
-async def _pass_tools(agent: "Agent", request: web.Request, body: dict) -> web.StreamResponse:
-    try:
-        async with agent.session.post(
-            agent.manager_url + "/tools", json=body, timeout=aiohttp.ClientTimeout(total=None, sock_connect=10)
-        ) as given:
-            if given.status != 200:
-                raise Problem((await given.json()).get("error", "The manager could not answer."), given.status)
-            answer = web.StreamResponse(headers={"Content-Type": given.content_type, "Cache-Control": "no-store"})
-            await answer.prepare(request)
-            async for chunk in given.content.iter_any():
-                await answer.write(chunk)
+async def _pass_tools(request: web.Request, body: dict, events: AsyncIterator[dict]) -> web.StreamResponse:
+    """llama-server's own answer, byte for byte. Until it starts, a stream says that it is waiting."""
+    streams, started = bool(body.get("stream")), False
+    answer = web.StreamResponse(headers={
+        "Content-Type": "text/event-stream" if streams else "application/json", "Cache-Control": "no-store",
+    })
+    async for event in events:
+        if "error" in event:
+            if started:  # cut the connection, so that nobody takes half a reply for a whole one
+                raise ConnectionResetError(event["error"])
+            if not answer.prepared:
+                raise Problem(event["error"], event.get("status", 500))
+            await answer.write(_sse_error(event["error"], event.get("status", 500)) + b"data: [DONE]\n\n")
             return answer
-    except aiohttp.ClientConnectorError as e:
-        raise Problem(NO_MANAGER, 503) from e
+        if "raw" in event or (streams and "wait" in event and not started):
+            if not answer.prepared:
+                await answer.prepare(request)
+            started = started or "raw" in event
+            await answer.write(event["raw"].encode("latin-1") if "raw" in event else WAITING)
+    return answer
+
+
+def _sse_error(text: str, status: int) -> bytes:
+    return b"data: " + json.dumps({"error": {"message": text, "code": status}}).encode() + b"\n\n"

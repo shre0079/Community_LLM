@@ -284,26 +284,22 @@ class Door:
         return answer
 
     async def tools(self, request: web.Request) -> web.StreamResponse:
-        """Requests with tools go through in llama-server's own format."""
+        """Requests with tools go through in llama-server's own format, wrapped in events like the others."""
         self._accepted(request)
         body = await read_json(request)
         with self._working(request) as member:
-            return await self._send_raw(request, member, body)
+            return await self._send(request, self._raw_events(self.m.gateway.tools(member.id, body)))
 
-    async def _send_raw(self, request: web.Request, member: Member, body: dict) -> web.StreamResponse:
-        kind = "text/event-stream" if body.get("stream") else "application/json"
-        answer = web.StreamResponse(headers={"Content-Type": kind, "Cache-Control": "no-store"})
+    async def _raw_events(self, chunks: AsyncIterator[bytes]) -> AsyncIterator[dict]:
         try:
-            async with contextlib.aclosing(self.m.gateway.tools(member.id, body)) as chunks:
+            async with contextlib.aclosing(chunks):
                 async for chunk in chunks:
-                    if not answer.prepared:
-                        await answer.prepare(request)
-                    await answer.write(chunk)
-        except (BadRequest, LineLost) as e:
-            if answer.prepared:
-                raise  # cuts the connection, so that nobody takes half a reply for a whole one
-            raise Problem(str(e), 400 if isinstance(e, BadRequest) else 503) from e
-        return answer
+                    yield {"raw": chunk.decode("latin-1")}  # any bytes survive this
+            yield {"end": "stop"}
+        except BadRequest as e:
+            yield {"error": str(e), "status": 400}
+        except LineLost as e:
+            yield {"error": str(e), "status": 503}
 
 
 async def _small_json(request: web.Request) -> dict:
