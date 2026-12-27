@@ -58,6 +58,14 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 #map .chat.waiting circle{fill:none;stroke:#ff6f59;stroke-width:2.5}
 @keyframes run{to{transform:translateX(var(--run))}}
 @keyframes pulse{to{opacity:.3}}
+#lines{margin-top:14px}
+.card ul,.card ol{margin:8px 0;padding-left:20px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:10px 0 0}
+dt{color:var(--soft);font-size:14px;align-self:baseline}dd{margin:0}
+.big{font:700 24px/1.2 "Inter Tight",Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.tag{display:inline-block;border:2px solid var(--rule);border-radius:4px;padding:0 8px;font-size:13px;font-weight:600}
+.tag.warn{background:var(--coral);border-color:var(--coral);color:var(--coral-ink)}
+.tag.good{background:var(--btn);border-color:var(--btn);color:var(--btn-ink)}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -87,6 +95,8 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 <rect class="hub" x="0" y="0" height="40" width="100%" rx="6"/><text class="hub-text" x="14" y="25" id="hub-text">Manager app</text>
 <g id="map-links"></g><g id="map-progress"></g><g id="map-labels"></g><g id="map-nodes"></g><g id="map-chats"></g>
 </svg></div>
+<div class="cards" id="lines"></div>
+<p class="soft" id="speed-note" hidden>Speed is in tokens a second (a token is about three quarters of a word). Estimates come from the machines' hardware.</p>
 </section>
 </main>
 <script nonce="__NONCE__">
@@ -334,6 +344,33 @@ function drawMap(s) {
   map.setAttribute("aria-label", "Pool map: " + summary.join(", "));
 }
 renderers.push(drawMap);
+const perSecond = ms => ms ? String(Math.round(1000 / ms)) : null;
+function lineCard() {
+  return el("article", { class: "card" }, el("h3"), el("ul", { class: "stages" }),
+    el("dl", {},
+      el("dt", {}, "Speed"), el("dd", {}, el("span", { class: "big measured" }), el("span", { class: "soft estimate" })),
+      el("dt", {}, "First word"), el("dd", {}, el("span", { class: "first" }))),
+    el("ul", { class: "talking" }));
+}
+function updateLineCard(card, line, chats) {
+  setText(card.querySelector("h3"), "Line " + line.id + " · " + lineWords(line));
+  keyed(card.querySelector(".stages"), line.stages, g => g.member, () => el("li"), (li, g) =>
+    setText(li, g.name + ": " + Math.round(share(line, g) * 100) + "% of the model" + (g.role === "lead" ? ", leads" : "")));
+  const measured = perSecond(line.ms_measured), estimate = perSecond(line.ms_estimate);
+  setText(card.querySelector(".measured"), measured ? measured + " tokens a second" : "Not measured yet");
+  setText(card.querySelector(".estimate"), estimate ? (measured ? " measured, " : " · ") + estimate + " estimated" : "");
+  setText(card.querySelector(".first"), line.first_word_ms == null ? "Not measured yet"
+    : (line.first_word_ms / 1000).toFixed(1) + " seconds measured");
+  keyed(card.querySelector(".talking"), chats.filter(c => c.line === line.id && c.state !== "waiting"), c => c.key,
+    () => el("li"), (li, c) => setText(li, c.member + " is " +
+      (c.state === "reading" ? "asking: the line is reading" : "getting a reply: " + c.tokens + " tokens") +
+      (c.moves ? " (moved " + count(c.moves, "time") + ")" : "")));
+}
+renderers.push(s => {
+  const chats = keyedChats(s.chats);
+  keyed($("lines"), s.lines, l => l.id, lineCard, (card, l) => updateLineCard(card, l, chats));
+  $("speed-note").hidden = !s.lines.length;
+});
 new ResizeObserver(() => { if (state) drawMap(state); }).observe($("map"));
 // start
 addEventListener("hashchange", login);

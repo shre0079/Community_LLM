@@ -176,3 +176,16 @@ def test_map_marks_live_chats_on_their_line_and_moves_them(page, manager):
     expect(dot).to_have_attribute("data-same", "yes")
     page.emulate_media(reduced_motion="reduce")
     assert dot.locator("circle").evaluate("e => getComputedStyle(e).animationName") == "none"
+
+
+def test_each_line_shows_measured_speed_next_to_the_estimate(page, manager):
+    two_machine_pool(manager)
+    manager.state["chats"] = [chat("Asha", moves=1)]
+    open_manager(page, manager)
+    card = page.locator("#lines article")
+    expect(card).to_contain_text("41 tokens a second measured, 45 estimated")
+    expect(card).to_contain_text("0.4 seconds measured")
+    expect(card).to_contain_text("Asha's laptop: 25% of the model")
+    expect(card).to_contain_text("Asha is getting a reply: 213 tokens (moved 1 time)")
+    manager.state["lines"][0].update(ms_measured=None, first_word_ms=None)
+    expect(card).to_contain_text("Not measured yet · 45 estimated")
