@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from fake_api import TOKEN, Manager, line, member, model_state, pending
+from fake_api import TOKEN, Manager, Member, line, member, model_state, pending
 
 sync_api = pytest.importorskip("playwright.sync_api")
 expect = sync_api.expect
@@ -424,3 +424,38 @@ def test_manager_can_be_used_with_the_keyboard(page, manager):
     page.keyboard.press("Enter")
     expect(page.locator("#waiting")).to_be_hidden()
     assert manager.called("/api/accept") == [{"id": "a1"}]
+
+
+@pytest.fixture
+def pool_member():
+    fake = Member().start()
+    yield fake
+    fake.close()
+
+
+def open_member(page, pool_member):
+    page.goto(pool_member.url)
+    expect(page.locator("h1")).to_have_text(pool_member.state["pool"])
+
+
+def test_member_sees_the_pairing_code_while_waiting(page, pool_member):
+    pool_member.state.update(status="pending", code="482 915", model=None, role=None)
+    open_member(page, pool_member)
+    expect(page.locator("#code")).to_have_text("482 915")
+    assert page.locator("#code").evaluate("e => parseFloat(getComputedStyle(e).fontSize)") >= 52
+    expect(page.get_by_text("check that it matches the one on their screen")).to_be_visible()
+    pool_member.state["manager_online"] = False
+    expect(page.get_by_text("The manager is offline right now")).to_be_visible()
+
+
+def test_member_gets_clear_pages_for_refused_removed_and_offline(page, pool_member):
+    pool_member.state["status"] = "refused"
+    open_member(page, pool_member)
+    expect(page.get_by_role("heading", name="The manager didn't accept this machine")).to_be_visible()
+    pool_member.state["status"] = "removed"
+    expect(page.get_by_role("heading", name="This machine was removed from the pool")).to_be_visible()
+    expect(page.locator("#pane-refused")).to_be_hidden()
+    pool_member.state.update(status="accepted", manager_online=False)
+    expect(page.get_by_role("heading", name="The manager is offline")).to_be_visible()
+    pool_member.state["manager_online"] = True
+    expect(page.locator("#pane-offline")).to_be_hidden()

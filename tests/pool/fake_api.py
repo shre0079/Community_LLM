@@ -201,9 +201,23 @@ class Manager(Fake):
         return web.json_response({})
 
 
+def member_state() -> dict:
+    return {"pool": "Lab", "name": "Asha's laptop", "status": "accepted", "code": "123 456",
+            "manager_online": True, "sharing": True, "role": "lead", "line": 1,
+            "model": {"name": "Qwen3.6 35B-A3B", "state": "ready"}, "summary": "RTX 3060, 12 GB",
+            "warn": None}
+
+
+class Member(Fake):
+    def __init__(self) -> None:
+        super().__init__("member")
+        self.state = member_state()
+
+
 if __name__ == "__main__":
-    fake = Manager()
-    fake.port = 7400
+    which = sys.argv[1] if len(sys.argv) > 1 else "manager"
+    fake = Member() if which == "member" else Manager()
+    fake.port = 7500 if which == "member" else 7400
     fake.start()
-    print(f"{fake.url}#{TOKEN}")
+    print(fake.url if which == "member" else f"{fake.url}#{TOKEN}")
     threading.Event().wait()

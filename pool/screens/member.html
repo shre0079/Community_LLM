@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pool chat</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--ink:#10211d;--soft:#4b5f59;--rule:#c9d6d0;--green:#00463c;--lime:#e6f5c8;--coral:#ff6f59;--coral-ink:#2b0701;--panel:#f1f9e2;--bad:#b3321f;--btn:#00463c;--btn-ink:#e6f5c8}
+@media(prefers-color-scheme:dark){:root{--bg:#0c1a17;--ink:#e8f0ea;--soft:#a9bcb4;--rule:#2c443d;--panel:#12332b;--bad:#ffa595;--btn:#e6f5c8;--btn-ink:#00352d}}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-wrap:anywhere}
+h1,h2,h3{font-family:"Inter Tight",Inter,system-ui,sans-serif;line-height:1.12;margin:0;text-wrap:balance}
+h1{font-size:clamp(24px,4vw,32px)}h2{font-size:clamp(21px,2.6vw,26px);margin-bottom:12px}h3{font-size:18px}
+p{margin:0 0 10px;max-width:68ch}
+header{background:var(--green);color:var(--lime);padding:18px max(16px,calc(50vw - 410px))}
+header p{margin:4px 0 0;color:#d3e5c4}
+main{padding:0 max(16px,calc(50vw - 410px)) 48px}
+section{padding-top:28px}
+button,select,input{font:600 16px Inter,system-ui,sans-serif;min-height:44px;border-radius:6px;padding:8px 14px}
+button{background:var(--btn);color:var(--btn-ink);border:2px solid var(--btn);cursor:pointer;min-width:44px}
+button.quiet{background:transparent;color:var(--ink);border-color:var(--rule)}
+button.bad{background:var(--coral);border-color:var(--coral);color:var(--coral-ink)}
+button:disabled{opacity:.45;cursor:default}
+input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);font-weight:400;max-width:100%}
+:focus-visible{outline:3px solid var(--coral);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.soft{color:var(--soft);font-size:14px}
+.trouble{background:var(--coral);color:var(--coral-ink);padding:10px max(16px,calc(50vw - 410px));font-weight:600;margin:0;max-width:none}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.pane{padding-top:32px}
+.code{font:700 clamp(52px,17vw,96px)/1.1 "Inter Tight",Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.04em;margin:18px 0;white-space:nowrap}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+<h1 id="pool-name">Your pool</h1>
+<p id="machine"></p>
+</header>
+<p class="trouble" id="away" role="status" hidden>Can't reach the pool app on this computer. Trying again…</p>
+<p class="trouble" id="problem" role="alert" hidden></p>
+<p class="sr" id="announce" aria-live="polite"></p>
+<main id="app">
+<div aria-live="polite">
+<section class="pane" id="pane-pending" hidden>
+<h2>Waiting for the manager to accept this machine</h2>
+<p class="code" id="code"></p>
+<p>Tell the manager this code. They check that it matches the one on their screen, then accept.</p>
+<p class="soft" id="pending-offline" hidden>The manager is offline right now. This page keeps checking.</p>
+</section>
+<section class="pane" id="pane-refused" hidden>
+<h2>The manager didn't accept this machine</h2>
+<p>If that was a mistake, talk to them, then run the join command on this machine again.</p>
+</section>
+<section class="pane" id="pane-removed" hidden>
+<h2>This machine was removed from the pool</h2>
+<p>It no longer shares or chats. To come back, ask the manager, then run the join command again.</p>
+</section>
+<section class="pane" id="pane-offline" hidden>
+<h2>The manager is offline</h2>
+<p>Chats start again when the manager's computer is back. This page checks by itself, and what you wrote stays here.</p>
+</section>
+</div>
+</main>
+<script nonce="__NONCE__">
+"use strict";
+const $ = id => document.getElementById(id);
+const renderers = [];
+function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs || {})) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+}
+
+let state = null, timer = 0, polling = false;
+async function poll() {
+  clearTimeout(timer);
+  if (polling) return;
+  polling = true;
+  try {
+    const answer = await fetch("/api/state", { signal: AbortSignal.timeout(5000) });
+    if (!answer.ok) throw new Error();
+    state = await answer.json();
+    $("away").hidden = true;
+    for (const draw of renderers) draw(state);
+  } catch (error) { $("away").hidden = false; }
+  polling = false;
+  timer = setTimeout(poll, 1000);
+}
+// Which page to show: a status page, or the chat once this machine is in and the manager is there.
+const viewOf = s => s.status !== "accepted" ? s.status : s.manager_online ? "chat" : "offline";
+renderers.push(s => {
+  setText($("pool-name"), s.pool);
+  document.title = s.pool + " — pool chat";
+  setText($("machine"), [s.name, s.summary].filter(Boolean).join(" · "));
+  const view = viewOf(s);
+  for (const name of ["pending", "refused", "removed", "offline"]) $("pane-" + name).hidden = name !== view;
+  setText($("code"), s.code || "");
+  $("pending-offline").hidden = s.manager_online;
+});
+// start
+poll();
+</script>
+</body>
+</html>
