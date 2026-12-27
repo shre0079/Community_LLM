@@ -12,6 +12,8 @@ HOP_MS = 2.0  # software cost of each extra machine, on top of its network round
 READ_BATCH = 512
 READ_SPEEDUP = 8  # prompt tokens are read together, far faster than replies are written (not calibrated)
 MAX_SPLIT = 4
+BIG_GROUPS_FROM = 12  # groups of three and more are formed from this many of the best machines
+SLOWER_FOR_A_COPY = 2.0  # replies may take this many times longer so that a second copy fits
 EXTRA_MACHINE_COST = 0.05  # each extra machine must make replies this much faster: it can fail too
 WORKING_ROOM = 500_000_000  # kept free on every GPU for scratch buffers
 
@@ -82,7 +84,10 @@ def _room(info: ModelInfo) -> int:
 
 def _usable(device: Device, shared: bool, info: ModelInfo) -> int:
     """Memory of one device that the model may fill."""
-    ceiling = 0.72 if shared or device.kind == "cpu" else 0.9
+    if device.kind == "metal":
+        ceiling = 0.95  # its total is already the share macOS allows
+    else:
+        ceiling = 0.72 if shared or device.kind == "cpu" else 0.9
     return max(0, min(device.free, int(device.total * ceiling)) - _room(info))
 
 
@@ -224,10 +229,11 @@ def plan(
     """
     busy = {id for line in keep for id in line.machines}
     free = [m for m in machines if m.devices and m.id not in busy]
+    best = sorted(free, key=lambda m: _priority(m, info))[:BIG_GROUPS_FROM]
     candidates = [
         line
         for size in range(1, MAX_SPLIT + 1)
-        for group in combinations(free, size)
+        for group in combinations(free if size < 3 else best, size)
         if (line := _line(group, info, ctx, slots))
     ]
     lines = [*keep, *_choose(candidates, copies - len(keep))]
@@ -236,7 +242,7 @@ def plan(
 
 
 def _choose(candidates: list[Line], wanted: int) -> list[Line]:
-    """Best lines first, but never one that would leave no room for the next copy."""
+    """Best lines first. One that leaves no room for the next copy is passed over, unless it is far faster."""
     def score(c: Line) -> tuple:
         return c.ms * (1 + EXTRA_MACHINE_COST * (len(c.machines) - 1)), c.machines
 
@@ -246,7 +252,9 @@ def _choose(candidates: list[Line], wanted: int) -> list[Line]:
         pick = left[0]
         if len(chosen) + 1 < wanted:
             sets = [set(c.machines) for c in left]
-            pick = next((c for c, s in zip(left, sets) if any(s.isdisjoint(o) for o in sets)), pick)
+            roomy = next((c for c, s in zip(left, sets) if any(s.isdisjoint(o) for o in sets)), pick)
+            if roomy.ms <= pick.ms * SLOWER_FOR_A_COPY:
+                pick = roomy
         chosen.append(pick)
         left = [c for c in left if set(c.machines).isdisjoint(pick.machines)]
     return chosen

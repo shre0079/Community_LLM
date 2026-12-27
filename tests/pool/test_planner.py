@@ -3,6 +3,7 @@ import time
 from dataclasses import replace
 from itertools import combinations
 
+from pool import planner
 from pool.gguf import ModelInfo, read_file
 from pool.planner import Device, Line, Machine, Placement, Plan, line_bytes, plan, read_ms, token_ms
 from rig import hardware
@@ -145,7 +146,7 @@ def test_an_extra_machine_must_earn_its_place():
 
 def test_two_copies_win_over_the_single_fastest_group():
     # The two fast cards are the quickest pair, but the rest could not hold a second copy between them.
-    pool = [machine("f1", 8, 900), machine("f2", 8, 900), machine("s1", 5.2, 100), machine("s2", 5.2, 100)]
+    pool = [machine("f1", 8, 900), machine("f2", 8, 900), machine("s1", 5.2, 500), machine("s2", 5.2, 500)]
     lines = plan(pool, small()).lines
     assert [set(line.machines) for line in lines] in ([{"f1", "s1"}, {"f2", "s2"}], [{"f1", "s2"}, {"f2", "s1"}])
     assert set(plan(pool, small(), copies=1).lines[0].machines) == {"f1", "f2"}
@@ -230,6 +231,10 @@ def random_machine(r: random.Random, id: str) -> Machine:
     )
 
 
+def ceiling(m: Machine, d: Device) -> float:
+    return 0.95 if d.kind == "metal" else 0.72 if m.shared or d.kind == "cpu" else 0.9
+
+
 def check(result: Plan, machines: list[Machine], info: ModelInfo, ctx: int, slots: int) -> None:
     by_id = {m.id: m for m in machines}
     used = [id for line in result.lines for id in line.machines]
@@ -255,8 +260,7 @@ def check(result: Plan, machines: list[Machine], info: ModelInfo, ctx: int, slot
                     moved = (info.expert_bytes[n] if info.mixture else cost) if n < line.spill else 0
                     need, in_ram = need + cost - moved, in_ram + moved
                 at += count
-                ceiling = 0.72 if m.shared or d.kind == "cpu" else 0.9
-                assert not need or need <= min(d.free, int(d.total * ceiling)) - room
+                assert not need or need <= min(d.free, int(d.total * ceiling(m, d))) - room
         assert at == info.layers
         assert in_ram <= group[0].ram_free
 
@@ -288,8 +292,7 @@ def holds(group: tuple[Machine, ...], info: ModelInfo) -> bool:
         fits = []
         for m in group:
             d = m.devices[0]
-            ceiling = 0.72 if m.shared or d.kind == "cpu" else 0.9
-            space = min(d.free, int(d.total * ceiling)) - room
+            space = min(d.free, int(d.total * ceiling(m, d))) - room
             space -= info.input_bytes + info.output_bytes if m is lead else 0
             fits.append(max(0, space) // cost if space >= 0 else -1)
         if lead.can_lead and min(fits) >= 0 and fits[group.index(lead)] >= 1 and sum(fits) >= info.layers:
@@ -297,7 +300,8 @@ def holds(group: tuple[Machine, ...], info: ModelInfo) -> bool:
     return False
 
 
-def test_two_lines_whenever_two_separate_groups_fit():
+def test_two_lines_whenever_two_separate_groups_fit(monkeypatch):
+    monkeypatch.setattr(planner, "SLOWER_FOR_A_COPY", float("inf"))
     r, seen = random.Random(2), [0, 0, 0]
     for _ in range(300):
         info = random_model(r, uniform=True)
@@ -366,3 +370,25 @@ def test_a_lead_without_a_gpu_holds_the_first_layers():
     assert result.lines[0].lead == "a" and result.lines[0].machines == ("b", "a")
     check(result, cpus, info, 32768, 2)
     assert result.lines[0].layers_of("a") == 1
+
+
+def test_a_mac_may_use_nearly_all_that_macos_allows():
+    info = small()
+    need = line_bytes(info, 32768, 2) / GB
+    assert plan([machine("mac", need / 0.95 + 0.1, 270, kind="metal", shared=True)], info).lines
+
+
+def test_a_second_copy_is_not_worth_very_slow_replies():
+    def pool(slow):
+        return [machine("a", 8, 1000), machine("b", 8, 1000), machine("c", 5.2, slow), machine("d", 5.2, slow)]
+
+    (only,) = plan(pool(60), small()).lines
+    assert set(only.machines) == {"a", "b"}
+    assert len(plan(pool(500), small()).lines) == 2
+
+
+def test_a_big_office_is_planned_quickly():
+    pool = [machine(f"m{n:02}", 6 + n % 5, 200 + n) for n in range(40)]
+    started = time.perf_counter()
+    assert len(plan(pool, small()).lines) == 2
+    assert time.perf_counter() - started < 2
