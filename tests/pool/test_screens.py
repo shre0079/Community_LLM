@@ -621,3 +621,11 @@ def test_model_output_cannot_run_anything_or_load_pictures(page, pool_member):
     assert page.locator("img, main script, iframe").count() == 0
     assert [a.get_attribute("href") for a in answer.locator("a").all()] == ["https://example.com/x.png"]
     assert all(url.startswith(pool_member.url) for url in asked)
+
+
+def test_code_in_a_reply_can_be_copied(page, pool_member):
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    answer = reply_to(page, pool_member, "Run this:\n```sh\nls -la\necho hi\n```\nDone.")
+    answer.get_by_role("button", name="Copy").click()
+    expect(answer.get_by_role("button", name="Copied")).to_be_visible()
+    assert page.evaluate("navigator.clipboard.readText()") == "ls -la\necho hi"

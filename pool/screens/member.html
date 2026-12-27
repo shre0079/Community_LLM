@@ -186,6 +186,12 @@ $("share").addEventListener("click", async () => {
   $("share").disabled = false;
   $("share").focus();
 });
+async function copy(button, source) {
+  const label = button.dataset.label || (button.dataset.label = button.textContent);
+  try { await navigator.clipboard.writeText(source.textContent); button.textContent = "Copied"; }
+  catch (error) { getSelection().selectAllChildren(source); button.textContent = "Now press copy"; }
+  setTimeout(() => { button.textContent = label; }, 2000);
+}
 // A small, safe Markdown: it only ever builds elements and text nodes, never reads HTML.
 const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\s\n](?:[^*\n]*[^*\s\n])?)\*|!?\[([^\[\]\n]*)\]\(([^()\s]+)\)|(https?:\/\/[^\s<>()\[\]"'`]+)/g;
 function link(address, label) {
@@ -217,8 +223,11 @@ function inline(node, text) {
 const FENCE = /^\s{0,3}(```+|~~~+)\s*([\w+#.-]*)/, HEADING = /^(#{1,6})\s+(.*)$/;
 const QUOTE = /^\s*>/, ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])\s+/;
 function codeBlock(language, code) {
-  return el("div", { class: "block" }, el("div", {}, el("span", {}, language || "code")),
-    el("pre", { tabindex: "0" }, el("code", {}, code)));
+  const button = el("button", { type: "button", class: "quiet" }, "Copy");
+  const inside = el("code", {}, code);
+  button.addEventListener("click", () => copy(button, inside));
+  return el("div", { class: "block" }, el("div", {}, el("span", {}, language || "code"), button),
+    el("pre", { tabindex: "0" }, inside));
 }
 // Splits text into blocks. `src` says whether a block changed since the last piece of the stream.
 function blocks(text) {
