@@ -85,15 +85,14 @@ class Gateway:
             self.store.chat_start(chat.id, member_id, chat.prompt, request)
             return chat
         except BaseException:
-            self.chats.pop(chat.id, None)
+            self.forget(chat)
             raise
 
-    def _check_possible(self, private: bool) -> None:
-        """Raises if waiting for a line would be pointless."""
-        if not self.desk.model:
-            raise LineLost(NO_MODEL)
-        if private and self.desk.lines and not any(line.trusted for line in self.desk.lines.values()):
-            raise BadRequest(NO_TRUSTED)
+    def forget(self, chat: Chat) -> None:
+        """The chat is over, or nobody receives it any more."""
+        if self.chats.get(chat.id) is chat:
+            del self.chats[chat.id]
+        chat.ended.set()
 
     async def _read_request(self, chat: Chat, conversation: dict) -> None:
         """Fills in the prompt, asking any line."""
@@ -152,8 +151,7 @@ class Gateway:
                     self.desk.give_back(seat, chat.tokens)
             self.store.chat_finish(chat.id, chat.finish)
         finally:
-            self.chats.pop(chat.id, None)
-            chat.ended.set()
+            self.forget(chat)
 
     async def _write_on(self, seat: Seat, chat: Chat) -> AsyncIterator[str]:
         line, started = seat.line, self._clock()

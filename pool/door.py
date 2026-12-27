@@ -242,8 +242,10 @@ class Door:
         except LineLost as e:
             yield {"error": str(e), "status": 503}
         finally:
-            if chat and self._replies.get(chat.id) is asyncio.current_task():
-                del self._replies[chat.id]
+            if chat:
+                self.m.gateway.forget(chat)
+                if self._replies.get(chat.id) is asyncio.current_task():
+                    del self._replies[chat.id]
 
     async def _send(self, request: web.Request, events: AsyncIterator[dict]) -> web.StreamResponse:
         answer = web.StreamResponse(headers={"Content-Type": "application/x-ndjson", "Cache-Control": "no-store"})
