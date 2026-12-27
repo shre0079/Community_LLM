@@ -1,5 +1,5 @@
 from pool.gguf import ModelInfo
-from pool.planner import Device, Line, Machine, Placement, token_ms
+from pool.planner import Device, Line, Machine, Placement, line_bytes, plan, token_ms
 
 GB = 10**9
 CTX, SLOTS = 8192, 2
@@ -48,3 +48,54 @@ def test_speed_of_two_machines_matches_published_measurements():
         line = Line((Placement("mac", (20,)), Placement("arc", (20,))), 0, 0)
         scores = VOCAB * 4 * 8 / (mbps * 1000)
         near(f"Mac mini + Intel Arc, {name}", token_ms(line, [arc, mac], IQ4) + scores, measured)
+
+
+def small(layers: int = 10, weight: int = GB, **kw) -> ModelInfo:
+    """A dense model with 1 GB per layer and no chat memory: easy sums."""
+    fields = dict(
+        arch="llama", name="dense", layers=layers, hidden=4096, context=32768, vocab=VOCAB,
+        layer_bytes=(weight,) * layers, expert_bytes=(0,) * layers, input_bytes=0, output_bytes=0,
+        kv_per_token=(0,) * layers, experts=0, experts_used=0, file_bytes=layers * weight, chat_template=True,
+    )
+    return ModelInfo(**(fields | kw))
+
+
+def test_one_copy_needs_weights_chat_memory_and_working_room():
+    info = small(kv_per_token=(1000,) * 10, input_bytes=GB, output_bytes=GB)
+    assert line_bytes(info, 1000, 2) == 12 * GB + 10 * 2_000_000 + 500_000_000
+
+
+def test_headroom_is_left_on_every_device():
+    info = small()
+    assert plan([machine("a", 11.7)], info).lines  # 90% of 11.7 GB less 0.5 GB holds 10 GB
+    assert not plan([machine("a", 11.6)], info).lines
+    assert plan([machine("a", 14.6, shared=True)], info).lines  # shared memory: 72%
+    assert not plan([machine("a", 14.5, shared=True)], info).lines
+    busy = Machine("a", "a", (Device("g", "cuda", 24 * GB, 10 * GB, 300),), 0, 80)
+    assert not plan([busy], info).lines
+
+
+def test_working_room_shrinks_for_tiny_models():
+    info = small(weight=1_000_000)  # 10 MB model: 1 MB + 64 MB of room
+    assert line_bytes(info, 100, 1) == 10_000_000 + 65_000_000
+
+
+def test_two_copies_when_two_machines_can_each_hold_one():
+    a, b, c = machine("a", 16, 200), machine("b", 16, 400), machine("c", 16, 300)
+    result = plan([a, b, c], small())
+    assert [line.machines for line in result.lines] == [("b",), ("c",)]
+    assert result.lines[0].layers_of("b") == 10 and result.lines[0].lead == "b"
+    assert result.spare == ("a",)
+    assert len(plan([a, b, c], small(), copies=1).lines) == 1
+
+
+def test_a_machine_that_cannot_lead_never_works_alone():
+    result = plan([machine("a", 16, can_lead=False)], small())
+    assert result.lines == () and result.spare == ("a",)
+
+
+def test_two_gpus_in_one_machine_share_a_copy_and_the_faster_is_used_first():
+    cards = (Device("slow", "cuda", 16 * GB, 16 * GB, 100), Device("fast", "cuda", 16 * GB, 16 * GB, 900))
+    both = Machine("a", "a", cards, 0, 80)
+    assert plan([both], small()).lines[0].placements[0].layers == (0, 10)
+    assert plan([both], small(layers=20)).lines[0].placements[0].layers == (7, 13)
