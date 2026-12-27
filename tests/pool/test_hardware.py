@@ -7,7 +7,10 @@ import psutil
 import pytest
 
 from pool import engine, hardware
+from pool.hardware import Hardware
 from pool.planner import Device, Machine
+
+GB = 10**9
 
 
 @pytest.mark.parametrize(
@@ -302,7 +305,28 @@ def test_quick_status_keeps_what_was_known_if_nvidia_smi_fails(monkeypatch):
 
 
 def test_quick_status_of_shared_memory_follows_free_memory(monkeypatch):
-    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=5 * GiB))
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=8 * GiB))
     monkeypatch.setattr(psutil, "sensors_battery", lambda: SimpleNamespace(power_plugged=False), raising=False)
     status = hardware.quick_status(computer(("Apple M3 Pro", "metal", 27648), shared=True))
-    assert status == {"free": {"MTL0": 5 * GiB}, "ram_free": 5 * GiB, "plugged": False}
+    assert status == {"free": {"MTL0": 8 * GiB - 3 * GB}, "ram_free": 8 * GiB, "plugged": False}
+
+
+@pytest.mark.parametrize("name, built_in", [
+    ("AMD Radeon(TM) 780M", True), ("Radeon(TM) 890M Graphics", True), ("AMD Radeon(TM) 8060S Graphics", True),
+    ("AMD Radeon(TM) Graphics", True), ("AMD Radeon Graphics (RADV RENOIR)", True), ("Intel(R) Arc(TM) 140V GPU (16GB)", True),
+    ("Intel(R) Arc(TM) Graphics", True), ("Intel(R) Graphics", True), ("Intel(R) UHD Graphics 770", True),
+    ("AMD Radeon RX 7600", False), ("AMD Radeon RX 9070 XT (RADV GFX1201)", False), ("AMD Radeon Pro W7900", False),
+    ("Intel(R) Arc(TM) A770 Graphics (DG2)", False), ("Intel(R) Arc(TM) B580 Graphics", False),
+    ("Intel(R) Arc(TM) Pro B50 Graphics", False), ("NVIDIA GeForce RTX 4060 Laptop GPU", False),
+    ("Some GPU nobody has heard of", True),
+])
+def test_built_in_graphics_are_told_from_cards(name, built_in):
+    assert hardware.is_integrated(name, "vulkan") is built_in
+
+
+def test_shared_memory_leaves_room_for_the_persons_own_programs(monkeypatch):
+    monkeypatch.setattr(hardware.psutil, "virtual_memory", lambda: SimpleNamespace(available=20 * GB, total=24 * GB))
+    mac = Hardware("macOS", "M4", 24 * GB, 20 * GB, 120, True, [Device("MTL0", "metal", 18 * GB, 18 * GB, 120)], "wired", 1000, True, 0)
+    assert hardware.quick_status(mac)["free"]["MTL0"] == 20 * GB - 2.4 * GB
+    card = Hardware("Linux", "x", 24 * GB, 20 * GB, 80, False, [Device("Vulkan0", "vulkan", 8 * GB, 7 * GB, 200)], "wired", 1000, True, 0)
+    assert hardware.quick_status(card)["free"]["Vulkan0"] == 7 * GB

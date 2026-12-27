@@ -8,7 +8,7 @@ import re
 import shutil
 import socket
 import subprocess
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import psutil
@@ -43,10 +43,8 @@ _OTHERS = {
 }
 _KINDS = {"cuda": "cuda", "mtl": "metal", "metal": "metal", "vulkan": "vulkan"}
 _SOFTWARE = ("llvmpipe", "swiftshader", "softpipe", "microsoft basic render")
-_INTEGRATED = re.compile(
-    r"iris|uhd graphics|hd graphics|arc(\(tm\))? graphics|radeon(\(tm\))? graphics|radeon \d{3}m\b|radeon 80[45]0s",
-    re.IGNORECASE,
-)
+_SEPARATE_AMD = re.compile(r"\brx\b|\bpro w?\d|\bvega (56|64|frontier)|radeon vii|instinct|\br[579] \d|\bhd \d{4}\b")
+_SEPARATE_INTEL = re.compile(r"\barc (pro )?[ab]\d{2,3}m?\b|flex|\bmax \d")
 _DEFAULT = {"cuda": 300, "metal": 100, "vulkan": 100, "cpu": 50}
 
 
@@ -66,8 +64,13 @@ def bandwidth_of(description: str, kind: str = "vulkan") -> float:
 
 
 def is_integrated(about: str, kind: str) -> bool:
-    """Whether a GPU uses the computer's own memory."""
-    return kind == "metal" or bool(_INTEGRATED.search(about))
+    """Whether a GPU uses the computer's own memory. In doubt it does, which is the careful answer."""
+    text = re.sub(r"\((r|tm)\)", "", about.lower())
+    if kind == "cuda" or "geforce" in text or "nvidia" in text:
+        return False
+    if kind == "metal":
+        return True
+    return not (_SEPARATE_INTEL if "intel" in text else _SEPARATE_AMD).search(text)
 
 
 def devices_from(listed: list[tuple[str, str, int, int]]) -> list[tuple[Device, str]]:
@@ -271,10 +274,18 @@ def _plugged() -> bool | None:
     return None if battery is None else battery.power_plugged
 
 
+def _for_the_pool(ram_free: int, ram_total: int) -> int:
+    """System memory the pool may count on. The rest stays for the person's own programs."""
+    return max(0, ram_free - min(3_000_000_000, ram_total // 10))
+
+
 def _look(bin_dir: Path, gpus: list[tuple[Device, str]], local_ip: str | None) -> Hardware:
     memory = psutil.virtual_memory()
     devices = [device for device, _ in gpus] or [Device("CPU", "cpu", memory.total, memory.available, _DEFAULT["cpu"])]
     shared = all(is_integrated(about, device.kind) for device, about in gpus)
+    if shared:
+        most = _for_the_pool(memory.available, memory.total)
+        devices = [replace(d, free=min(d.free, most)) for d in devices]
     apple = next((d.bandwidth for d in devices if d.kind == "metal"), None)
     link, mbps = link_type(local_ip or local_address())
     system = platform.system()
@@ -294,7 +305,8 @@ async def detect(bin_dir: Path, local_ip: str | None = None) -> Hardware:
 def quick_status(hw: Hardware) -> dict:
     """Free memory and power now, cheaply enough to ask every couple of seconds."""
     ram = psutil.virtual_memory().available
-    free = {d.name: min(ram, d.total) if hw.shared else d.free for d in hw.devices}
+    most = _for_the_pool(ram, hw.ram_total)
+    free = {d.name: min(most, d.total) if hw.shared else d.free for d in hw.devices}
     cuda = [d for d in hw.devices if d.kind == "cuda"]
     if cuda:
         cards = _nvidia_cards()
