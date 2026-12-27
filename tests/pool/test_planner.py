@@ -99,3 +99,47 @@ def test_two_gpus_in_one_machine_share_a_copy_and_the_faster_is_used_first():
     both = Machine("a", "a", cards, 0, 80)
     assert plan([both], small()).lines[0].placements[0].layers == (0, 10)
     assert plan([both], small(layers=20)).lines[0].placements[0].layers == (7, 13)
+
+
+def test_cabled_machines_hold_a_copy_together_with_the_fastest_leading():
+    pool = [machine("slow", 8, 100), machine("fast", 8, 900)]
+    (line,) = plan(pool, small()).lines
+    assert line.machines == ("slow", "fast") and line.lead == "fast"
+    assert (line.layers_of("fast"), line.layers_of("slow")) == (6, 4)
+    assert line.ms == token_ms(line, pool, small())
+
+
+def test_the_lead_is_the_fastest_machine_that_can_lead():
+    pool = [machine("gpu", 8, 900, can_lead=False), machine("slow", 8, 100), machine("mid", 8, 300)]
+    (line,) = plan(pool, small()).lines
+    assert line.lead == "mid" and line.machines == ("gpu", "mid")
+
+
+def test_a_lead_that_cannot_take_much_still_holds_the_last_layer():
+    pool = [machine("gpu", 24, 900, can_lead=False), machine("small", 3, 100)]
+    (line,) = plan(pool, small()).lines
+    assert line.machines == ("gpu", "small") and line.placements[1].layers == (1,)
+
+
+def test_wifi_machines_only_work_alone():
+    assert not plan([machine("a", 8, link="wifi"), machine("b", 8)], small()).lines
+    assert plan([machine("a", 16, link="wifi")], small()).lines
+
+
+def test_at_most_four_machines_form_a_line():
+    info = small()
+    assert len(plan([machine(f"m{i}", 3.9) for i in range(4)], info).lines[0].machines) == 4
+    assert not plan([machine(f"m{i}", 3.3) for i in range(5)], info).lines
+
+
+def test_an_extra_machine_must_earn_its_place():
+    pool = [machine("big", 16, 300), machine("other", 16, 300)]
+    assert plan(pool, small(), copies=1).lines[0].machines == ("big",)
+
+
+def test_two_copies_win_over_the_single_fastest_group():
+    # The two fast cards are the quickest pair, but the rest could not hold a second copy between them.
+    pool = [machine("f1", 8, 900), machine("f2", 8, 900), machine("s1", 4.5, 100), machine("s2", 4.5, 100)]
+    lines = plan(pool, small()).lines
+    assert [set(line.machines) for line in lines] in ([{"f1", "s1"}, {"f2", "s2"}], [{"f1", "s2"}, {"f2", "s1"}])
+    assert set(plan(pool, small(), copies=1).lines[0].machines) == {"f1", "f2"}

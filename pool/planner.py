@@ -8,6 +8,8 @@ from pool.gguf import ModelInfo
 EFFICIENCY = 0.6  # share of a device's memory bandwidth that a reply really gets
 BASE_MS = 2.5  # fixed work per token
 HOP_MS = 2.0  # software cost of each extra machine, on top of its network round trip
+MAX_SPLIT = 4
+EXTRA_MACHINE_COST = 0.05  # each extra machine must make replies this much faster: it can fail too
 WORKING_ROOM = 500_000_000  # kept free on every GPU for scratch buffers
 
 
@@ -129,12 +131,43 @@ def _build(layers: list[tuple[str, list[int]]], spill: int, machines: list[Machi
     return Line(placements, spill, ms)
 
 
-def _alone(machine: Machine, info: ModelInfo, ctx: int, slots: int) -> Line | None:
-    costs = _layer_costs(info, ctx, slots)
-    counts = _fill_machine(machine, costs, info, is_lead=True)
-    if counts is None or sum(counts) < len(costs):
+def _priority(machine: Machine, info: ModelInfo) -> tuple:
+    """Fastest memory first, then the roomiest."""
+    room = sum(_usable(d, machine.shared, info) for d in machine.devices)
+    return -max(d.bandwidth for d in machine.devices), -room, machine.id
+
+
+def _split(ordered: list[Machine], lead: Machine, costs: list[int], info: ModelInfo) -> dict | None:
+    """Layers per machine when `ordered` take as many as they can in turn, or None.
+
+    Helpers fill from the first layer and the lead from the last; everyone gets at least one.
+    """
+    low, high, counts = 0, len(costs), {}
+    for machine in ordered:
+        leads = machine is lead
+        kept_for_lead = 0 if leads or lead.id in counts else 1
+        share = _fill_machine(machine, costs[low : high - kept_for_lead], info, leads)
+        if share is None or not sum(share):
+            return None
+        counts[machine.id] = share
+        if leads:
+            high -= sum(share)
+        else:
+            low += sum(share)
+    return counts if low == high else None
+
+
+def _line(group: tuple[Machine, ...], info: ModelInfo, ctx: int, slots: int) -> Line | None:
+    """The line these machines form, led by the fastest one that can, or None."""
+    if len(group) > 1 and any(m.link == "wifi" for m in group):
         return None
-    return _build([(machine.id, counts)], 0, [machine], info)
+    costs = _layer_costs(info, ctx, slots)
+    ordered = sorted(group, key=lambda m: _priority(m, info))
+    for lead in ordered:
+        if lead.can_lead and (counts := _split(ordered, lead, costs, info)):
+            helpers = [(m.id, counts[m.id]) for m in ordered if m is not lead]
+            return _build([*helpers, (lead.id, counts[lead.id])], 0, list(group), info)
+    return None
 
 
 def plan(
@@ -142,7 +175,12 @@ def plan(
 ) -> Plan:
     """Up to `copies` lines on separate machines: as many as fit, each as fast as possible."""
     free = [m for m in machines if m.devices]
-    candidates = [line for m in free if m.can_lead and (line := _alone(m, info, ctx, slots))]
+    candidates = [
+        line
+        for size in range(1, MAX_SPLIT + 1)
+        for group in combinations(free, size)
+        if (line := _line(group, info, ctx, slots))
+    ]
     lines = _choose(candidates, copies)
     used = {id for line in lines for id in line.machines}
     return Plan(tuple(lines), tuple(m.id for m in machines if m.id not in used))
@@ -150,7 +188,10 @@ def plan(
 
 def _choose(candidates: list[Line], wanted: int) -> list[Line]:
     """Best lines first, but never one that would leave no room for the next copy."""
-    left = sorted(candidates, key=lambda c: (c.ms, c.machines))
+    def score(c: Line) -> tuple:
+        return c.ms * (1 + EXTRA_MACHINE_COST * (len(c.machines) - 1)), c.machines
+
+    left = sorted(candidates, key=score)
     chosen: list[Line] = []
     while left and len(chosen) < wanted:
         pick = left[0]
