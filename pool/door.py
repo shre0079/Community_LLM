@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
-from pool import __version__, ca, screen, tunnel
+from pool import __version__, ca, screen, tunnel, wire
 from pool.engine_client import BadRequest, LineLost
 from pool.gateway import Chat
 from pool.hardware import Hardware
@@ -117,7 +117,7 @@ class Door:
     async def connect(self, request: web.Request) -> web.WebSocketResponse:
         """A machine stays connected here for as long as it takes part."""
         member = self._accepted(request)
-        ws = web.WebSocketResponse(heartbeat=6, max_msg_size=1 << 20)
+        ws = web.WebSocketResponse(heartbeat=6, max_msg_size=wire.LONGEST)
         await ws.prepare(request)
         if old := self._sockets.get(member.id):
             self._replaced(member)
