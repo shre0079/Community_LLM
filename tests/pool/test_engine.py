@@ -343,3 +343,17 @@ asyncio.run(main())
         await until(lambda: gone(pid))
     finally:
         parent.kill()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the watchdog is used on macOS")
+async def test_watchdog_kills_the_child_when_its_owner_goes_away():
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        watchdog = engine._watchdog(child.pid)
+        await asyncio.sleep(0.2)
+        assert child.poll() is None
+        watchdog.stdin.close()
+        await until(lambda: child.poll() is not None)
+        watchdog.wait(5)
+    finally:
+        child.kill()

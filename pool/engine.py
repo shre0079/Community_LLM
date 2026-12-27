@@ -272,6 +272,13 @@ def _die_with_parent(parent: int) -> None:
         os._exit(1)
 
 
+def _watchdog(pid: int) -> subprocess.Popen:
+    """A tiny shell that kills `pid` once its input closes, which also happens if we are killed."""
+    return subprocess.Popen(
+        ["/bin/sh", "-c", f"read -r _; kill -9 {int(pid)}"], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+
+
 class _Child:
     """A program that dies with us, with its output kept in a capped log."""
 
@@ -304,9 +311,16 @@ class _Child:
             )
         except OSError as e:
             raise EngineError(f"Could not start {Path(self.argv[0]).name}: {e}") from e
-        self._done = asyncio.create_task(self._follow())
+        guard = None
+        try:
+            if sys.platform == "darwin":
+                guard = _watchdog(self.pid)
+        except BaseException:
+            self.process.kill()
+            raise
+        self._done = asyncio.create_task(self._follow(guard))
 
-    async def _follow(self) -> None:
+    async def _follow(self, guard) -> None:
         def open_log():
             return open(os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb", buffering=0)
 
@@ -329,6 +343,9 @@ class _Child:
         finally:
             out.close()
             await self.process.wait()
+            if isinstance(guard, subprocess.Popen):
+                guard.kill()
+                guard.wait()
 
     async def wait(self) -> int:
         """The exit code, once the program has ended and its output is saved."""
