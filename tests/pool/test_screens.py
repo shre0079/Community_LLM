@@ -340,3 +340,87 @@ def test_activity_lists_events_and_changes_are_announced(page, manager):
     manager.state["members"][0]["online"] = False
     expect(page.locator("#announce")).to_have_text("Asha's laptop went offline")
     assert page.locator("#announce").get_attribute("aria-live") == "polite"
+
+
+def test_manager_recovers_after_the_app_was_away_and_keeps_typing(page, manager):
+    page.allowed_errors += ["Failed to load resource", "ERR_CONNECTION"]
+    manager.state["pending"] = [pending("a1", "Asha's laptop")]
+    open_manager(page, manager)
+    box = page.get_by_label("Or any model")
+    box.fill("half/typed")
+    box.focus()
+    manager.stop()
+    expect(page.locator("#away")).to_be_visible()
+    manager.state["pool"]["name"] = "Back again"
+    manager.start()
+    expect(page.locator("h1")).to_have_text("Back again")
+    expect(page.locator("#away")).to_be_hidden()
+    expect(box).to_have_value("half/typed")
+    expect(box).to_be_focused()
+
+
+HOSTILE = '<img src=x onerror="window.pwned=1">javascript:alert(1)<script>window.pwned=2</script>'
+WIDTHS = (360, 700, 1200)
+
+
+def assert_no_sideways_scroll(page):
+    for width in WIDTHS:
+        page.set_viewport_size({"width": width, "height": 800})
+        page.wait_for_timeout(150)
+        assert page.evaluate("document.documentElement.scrollWidth") <= width, width
+
+
+def assert_big_targets(page):
+    small = page.evaluate("""[...document.querySelectorAll(`button, input:not([type=radio]):not([type=checkbox]),
+        select, summary, textarea`)].filter(e => e.offsetParent && e.getBoundingClientRect().height < 44)
+        .map(e => e.outerHTML)""")
+    assert small == []
+
+
+def busy_pool(manager, name=None):
+    """Every part of the manager page filled in, with long or hostile text if asked."""
+    two_machine_pool(manager)
+    state = manager.state
+    state["pending"] = [pending("p1", name or "Priyanka's very long named gaming laptop")]
+    state["members"] += [member("c", name or "Chen's Mac", link="wifi", warn=name or "On battery"),
+                         member("d", "Dev box", online=False, role=None)]
+    state["lines"].append(line(2, ("e", name or "Studio tower", 40), state="loading", progress=0.6))
+    state["members"].append(member("e", name or "Studio tower", line=2, role="lead"))
+    state["chats"] = [chat(name or "Asha"), chat("Ben", state="reading"), chat("Dev", None, "waiting")]
+    state["model"] = model_state(error=name, **({"name": name, "file": name, "quant": name} if name else {}))
+    state["events"] = [{"t": 1767000000, "kind": "join", "text": name or "Asha's laptop was accepted"}]
+    if name:
+        state["pool"]["name"] = name
+        for file in manager.repos[REPO]:
+            file.update(quality=name, warning=name, machines=[name], quant=name)
+
+
+def test_manager_fits_narrow_and_wide_screens(page, manager):
+    busy_pool(manager)
+    open_manager(page, manager)
+    page.get_by_role("button", name=re.compile("Qwen3.6 35B-A3B")).click()
+    expect(page.locator("#files tr")).to_have_count(4)
+    assert_no_sideways_scroll(page)
+    assert_big_targets(page)
+
+
+def test_manager_treats_every_name_as_plain_text(page, manager):
+    busy_pool(manager, HOSTILE)
+    open_manager(page, manager)
+    page.get_by_role("button", name=re.compile("Qwen3.6 35B-A3B")).click()
+    expect(page.locator("#files tr")).to_have_count(4)
+    expect(page.locator("#waiting")).to_contain_text(HOSTILE)
+    assert page.evaluate("window.pwned") is None
+    assert page.locator("img, main script, a[href^='javascript']").count() == 0
+    assert_no_sideways_scroll(page)
+
+
+def test_manager_can_be_used_with_the_keyboard(page, manager):
+    manager.state["pending"] = [pending("a1", "Asha's laptop")]
+    open_manager(page, manager)
+    page.keyboard.press("Tab")
+    expect(page.get_by_role("button", name="Accept")).to_be_focused()
+    assert page.evaluate("getComputedStyle(document.activeElement).outlineStyle") == "solid"
+    page.keyboard.press("Enter")
+    expect(page.locator("#waiting")).to_be_hidden()
+    assert manager.called("/api/accept") == [{"id": "a1"}]
