@@ -139,6 +139,8 @@ async def install(
             if not (out / _program(program)).is_file():
                 raise EngineError(f"The engine download has no {program}.")
         out.rename(final)
+    except OSError as e:
+        raise EngineError(f"The engine could not be installed: {e}") from e
     finally:
         shutil.rmtree(partial, ignore_errors=True)
     return final

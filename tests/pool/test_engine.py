@@ -755,3 +755,14 @@ asyncio.run(main())
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=ROOT, timeout=20)
     assert done.returncode == 0, done.stderr
     await until(lambda: gone(int(done.stdout)))
+
+
+async def test_a_full_disk_is_said_in_plain_words(releases, tmp_path, monkeypatch):
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(engine, "_extract", full)
+    build = releases.build(("a.tar.gz", tar_archive(*PROGRAMS)))
+    with pytest.raises(engine.EngineError, match="No space left"):
+        await engine.install(releases.session, build, tmp_path)
+    assert leftovers(tmp_path) == []
