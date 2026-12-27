@@ -329,3 +329,14 @@ def test_join_link_and_command_can_be_copied(page, manager):
     page.get_by_role("button", name="Copy command").click()
     expect(page.get_by_role("button", name="Copied")).to_be_visible()
     assert page.evaluate("navigator.clipboard.readText()") == command
+
+
+def test_activity_lists_events_and_changes_are_announced(page, manager):
+    two_machine_pool(manager)
+    open_manager(page, manager)
+    expect(page.get_by_text("Nothing has happened yet.")).to_be_visible()
+    manager.state["events"] = [{"t": 1767000000, "kind": "join", "text": "Asha's laptop was accepted"}]
+    expect(page.locator("#activity li")).to_contain_text("Asha's laptop was accepted")
+    manager.state["members"][0]["online"] = False
+    expect(page.locator("#announce")).to_have_text("Asha's laptop went offline")
+    assert page.locator("#announce").get_attribute("aria-live") == "polite"

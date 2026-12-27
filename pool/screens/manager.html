@@ -91,6 +91,8 @@ td:first-child{display:block}td:first-child::before{content:none}}
 .trust input{width:22px;height:22px;min-height:0;accent-color:var(--btn)}
 code{display:block;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--panel);border-radius:6px;padding:10px 12px;flex:1 1 240px;user-select:all;word-break:break-all}
 #invite{margin-top:14px}
+#activity{list-style:none;padding:0;margin:0}
+#activity li{display:grid;grid-template-columns:5.5em 1fr;gap:10px;border-top:1px solid var(--rule);padding:8px 0}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -162,6 +164,11 @@ code{display:block;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,mono
 <p style="margin-top:12px">Join link</p>
 <div class="row"><code id="join-link"></code><button type="button" data-copy="join-link">Copy link</button></div>
 </div>
+</section>
+<section aria-labelledby="activity-title">
+<h2 id="activity-title">Activity</h2>
+<p class="soft" id="no-activity">Nothing has happened yet.</p>
+<ul id="activity"></ul>
 </section>
 </main>
 <script nonce="__NONCE__">
@@ -623,6 +630,31 @@ for (const button of document.querySelectorAll("[data-copy]")) {
 renderers.push(s => {
   setText($("join-link"), s.pool.link);
   setText($("command"), "python -m pool join " + s.pool.link);
+});
+renderers.push(s => {
+  $("no-activity").hidden = !!s.events.length;
+  keyed($("activity"), s.events.slice(0, 30), e => e.t + " " + e.text,
+    () => el("li", {}, el("time", { class: "soft" }), el("span")),
+    (li, e) => {
+      const when = new Date(e.t * 1000);
+      setText(li.firstChild, when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+      li.firstChild.title = when.toLocaleString();
+      setText(li.lastChild, e.text);
+    });
+});
+// Screen readers hear what changed, not the whole page each second.
+let before = null;
+renderers.push(s => {
+  const now = new Map();
+  for (const m of s.pending) now.set("p" + m.id, m.name + " is waiting to join. Code " + m.code);
+  for (const m of s.members) now.set("m" + m.id, m.name + (m.online ? " is online" : " went offline"));
+  for (const l of s.lines) now.set("l" + l.id, "Line " + l.id + " is " + LINE_WORDS[l.state]);
+  if (s.model) now.set("model", "Model: " + MODEL_WORDS[s.model.state]);
+  if (before) {
+    const news = [...now].filter(([key, text]) => before.get(key) !== text).map(entry => entry[1]);
+    if (news.length) setText($("announce"), news.join(". "));
+  }
+  before = now;
 });
 // start
 addEventListener("hashchange", login);
