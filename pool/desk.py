@@ -124,9 +124,10 @@ class Desk:
             await self._opened.wait()
 
     def elsewhere(self, line: ServingLine, trusted_only: bool = False) -> bool:
-        """Whether a chat on this line could go on another one."""
+        """Whether a chat on this line could go on another one now."""
         return any(
             x is not line and x.open and x.model == line.model and (x.trusted or not trusted_only)
+            and any(seat.member_id is None for seat in x.seats)
             for x in self.lines.values()
         )
 
