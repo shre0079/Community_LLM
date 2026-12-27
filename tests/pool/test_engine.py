@@ -1,8 +1,11 @@
 import hashlib
 import io
 import os
+import platform
+import subprocess
 import tarfile
 import zipfile
+from pathlib import Path
 
 import aiohttp
 import pytest
@@ -224,3 +227,19 @@ async def test_archive_without_the_programs_is_refused(releases, tmp_path):
     with pytest.raises(engine.EngineError, match="ggml-rpc-server"):
         await engine.install(releases.session, build, tmp_path)
     assert leftovers(tmp_path) == []
+
+
+REAL = Path("/tmp/eng/dl")
+
+
+@pytest.mark.skipif(
+    not (platform.system() == "Linux" and (REAL / "llama-b13729-bin-ubuntu-x64.tar.gz").exists()),
+    reason="needs the official Linux archive in /tmp/eng/dl",
+)
+async def test_install_of_the_official_archive_runs(releases, tmp_path):
+    build = engine.pick_build("Linux", "x86_64", None, False)
+    releases.files.update({name: (REAL / name).read_bytes() for name, _ in build.archives})
+    folder = await engine.install(releases.session, build, tmp_path)
+    assert any(p.is_symlink() for p in folder.iterdir())
+    out = subprocess.run([folder / "llama-server", "--version"], capture_output=True, text=True, timeout=30, env={})
+    assert out.returncode == 0 and "13729" in out.stdout + out.stderr
