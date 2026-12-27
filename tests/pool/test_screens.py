@@ -642,3 +642,14 @@ def test_a_long_pause_is_explained_calmly(page, pool_member):
     expect(page.locator(".msg.assistant .answer")).to_have_text("Start end.")
     expect(pause).to_be_hidden()
     expect(page.locator(".msg.assistant .note")).to_have_count(0)
+
+
+def test_other_tools_are_given_the_local_address(page, pool_member):
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    open_member(page, pool_member)
+    page.get_by_text("Use it in other tools").click()
+    address = f"http://127.0.0.1:{pool_member.port}/v1"
+    expect(page.locator("#address")).to_have_text(address)
+    page.get_by_role("button", name="Copy address").click()
+    expect(page.get_by_role("button", name="Copied")).to_be_visible()
+    assert page.evaluate("navigator.clipboard.readText()") == address

@@ -62,6 +62,8 @@ summary{cursor:pointer;min-height:44px;display:list-item;line-height:44px;font-w
 #pause{color:var(--soft);font-weight:600;margin:0;display:flex;gap:10px;align-items:center}
 #pause::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--coral);animation:breathe 1.2s ease-in-out infinite alternate}
 @keyframes breathe{to{opacity:.25}}
+#tools{margin-bottom:24px;border-top:1px solid var(--rule)}
+code.address{display:block;flex:1 1 220px;font:15px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--panel);border-radius:6px;padding:10px 12px;user-select:all;word-break:break-all}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -115,6 +117,12 @@ summary{cursor:pointer;min-height:44px;display:list-item;line-height:44px;font-w
 </div>
 <button type="button" class="quiet" id="new" style="margin-top:8px">New chat</button>
 </form>
+<details id="tools">
+<summary>Use it in other tools</summary>
+<p>Apps and code editors on this computer that accept an "OpenAI compatible" address can use the pool. Give them this address:</p>
+<div class="row"><code class="address" id="address"></code><button type="button" id="copy-address">Copy address</button></div>
+<p class="soft">It works only on this computer. If the tool insists on a key, type any word. Model name: <span id="tool-model"></span></p>
+</details>
 </section>
 </main>
 <script nonce="__NONCE__">
@@ -429,6 +437,9 @@ $("message").addEventListener("keydown", event => {
     $("composer").requestSubmit();
   }
 });
+$("address").textContent = "http://127.0.0.1:" + (location.port || "7500") + "/v1";
+$("copy-address").addEventListener("click", () => copy($("copy-address"), $("address")));
+renderers.push(s => setText($("tool-model"), s.model ? s.model.name : "none yet"));
 // start
 poll();
 </script>
