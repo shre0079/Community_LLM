@@ -5,6 +5,7 @@ import hashlib
 import os
 import posixpath
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -482,6 +483,70 @@ class Helper:
             except psutil.NoSuchProcess:
                 pass
             await asyncio.sleep(0.05)
+
+    async def wait_exit(self) -> int:
+        return await self._child.wait()
+
+    async def stop(self) -> None:
+        if self._child:
+            await self._child.stop()
+
+
+# llama-server does not report how far loading is, so progress follows the stages in its log.
+_STAGES = (("loading model", 0.1), ("llama threadpool init", 0.9))
+
+
+class Lead:
+    """llama-server, answering on 127.0.0.1 to whoever has its API key."""
+
+    def __init__(self, bin_dir: Path, workdir: Path):
+        self.bin_dir, self.workdir = Path(bin_dir), Path(workdir)
+        self.api_key = secrets.token_urlsafe(32)
+        self.port: int | None = None
+        self._child: _Child | None = None
+
+    @property
+    def alive(self) -> bool:
+        return self._child is not None and self._child.alive
+
+    @property
+    def pid(self) -> int:
+        return self._child.pid
+
+    async def start(self, args_for_port: Callable[[int], list[str]]) -> int:
+        self.port = _free_port()
+        argv = [str(self.bin_dir / _program("llama-server")), *args_for_port(self.port)]
+        extra = {"LLAMA_API_KEY": self.api_key, "GGML_RPC_NO_RDMA": "1", "GGML_NO_BACKTRACE": "1",
+                 "LLAMA_CACHE": str(self.workdir / "cache")}
+        self._child = _Child(argv, _environment(self.bin_dir, extra), self.workdir / "lead.log")
+        await self._child.start()
+        return self.port
+
+    async def wait_ready(self, timeout: float, progress: Callable[[float], None] | None = None) -> None:
+        """Returns once the model is loaded; raises EngineError if it will not be."""
+        url, done = f"http://127.0.0.1:{self.port}/health", 0.0
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        async with aiohttp.ClientSession() as session:
+            while loop.time() < end:
+                if not self.alive:
+                    await self._child.wait()
+                    raise _failure("llama-server", self._child)
+                try:
+                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as response:
+                        ready = response.status == 200
+                except (aiohttp.ClientError, asyncio.TimeoutError):
+                    ready = False
+                if ready and self.alive:
+                    if progress:
+                        progress(1.0)
+                    return
+                reached = max((at for text, at in _STAGES if any(text in line for line in self._child.lines)), default=0.0)
+                if progress and reached > done:
+                    done = reached
+                    progress(done)
+                await asyncio.sleep(0.1)
+        raise EngineError(f"llama-server was not ready after {timeout:.0f} seconds.")
 
     async def wait_exit(self) -> int:
         return await self._child.wait()

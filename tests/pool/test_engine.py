@@ -379,3 +379,64 @@ async def test_helper_says_why_it_did_not_start(engine_dir, tmp_path):
     with pytest.raises(engine.EngineError, match="unknown device: CUDA7"):
         await helper.start()
     assert not helper.alive
+
+
+def plain_args(model, *more):
+    return lambda port: ["-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-c", "512", "-np", "1",
+                         "-dev", "none", "--no-ui", "--offline", *more]
+
+
+async def get(port: int, path: str, key: str | None = None) -> int:
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    async with aiohttp.ClientSession() as session:
+        async with session.get(f"http://127.0.0.1:{port}{path}", headers=headers) as r:
+            return r.status
+
+
+async def test_lead_serves_only_this_computer_and_only_with_its_key(engine_dir, tiny_model, tmp_path):
+    lead = engine.Lead(engine_dir, tmp_path)
+    seen = []
+    try:
+        port = await lead.start(plain_args(tiny_model))
+        await lead.wait_ready(60, seen.append)
+        assert seen == sorted(seen) and seen[-1] == 1.0
+        process = psutil.Process(lead.pid)
+        assert listening(process) == {("127.0.0.1", port)}
+        assert await get(port, "/props") == 401
+        assert await get(port, "/props", "wrong") == 401
+        assert await get(port, "/props", lead.api_key) == 200
+        assert len(lead.api_key) >= 32
+        assert lead.api_key not in " ".join(process.cmdline())
+        assert lead.api_key not in (tmp_path / "lead.log").read_text()
+    finally:
+        await lead.stop()
+    assert not lead.alive
+
+
+def test_each_lead_has_its_own_key(tmp_path):
+    assert engine.Lead(tmp_path, tmp_path).api_key != engine.Lead(tmp_path, tmp_path).api_key
+
+
+@pytest.mark.parametrize("content", [b"not a model at all", b"GGUF\x03\x00\x00\x00" + b"\x00" * 20])
+async def test_bad_model_file_gives_a_readable_error(engine_dir, tmp_path, content):
+    model = tmp_path / "bad.gguf"
+    model.write_bytes(content)
+    lead = engine.Lead(engine_dir, tmp_path)
+    try:
+        await lead.start(plain_args(model))
+        with pytest.raises(engine.EngineError) as caught:
+            await lead.wait_ready(60)
+    finally:
+        await lead.stop()
+    message = str(caught.value)
+    assert "llama-server stopped" in message and "model" in message and len(message) < 2000
+
+
+async def test_waiting_for_a_lead_can_time_out(engine_dir, tiny_model, tmp_path):
+    lead = engine.Lead(engine_dir, tmp_path)
+    try:
+        await lead.start(plain_args(tiny_model))
+        with pytest.raises(engine.EngineError, match="not ready"):
+            await lead.wait_ready(0)
+    finally:
+        await lead.stop()
