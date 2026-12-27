@@ -3,7 +3,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from pool import planner, tunnel
@@ -160,10 +160,10 @@ class Lines:
         ]
         if self.desk.longest_wait() > CROWDED and all(r.state == "ready" for r in kept) and len(kept) == self._copies:
             self._extra += 1
-        shape = self._copies, model, [r.id for r in kept], [_rough(s.machine()) for s in free]
+        machines = [self._careful(s) for s in free]
+        shape = self._copies, model, [r.id for r in kept], [_rough(m) for m in machines]
         if not free or len(kept) >= self._copies or shape == self._planned:
             return
-        machines = [s.machine() for s in free]
         plan = await asyncio.to_thread(
             planner.plan, machines, model.info, model.ctx, model.slots, self._copies, tuple(r.plan for r in kept)
         )
@@ -175,6 +175,11 @@ class Lines:
             stations = [by_id[id] for id in line.machines]
             if all(self.stations.get(s.id) is s for s in stations):
                 self._start(line, stations, model)
+
+    def _careful(self, station: Station) -> planner.Machine:
+        """The machine as the planner should see it. Each failure makes us count on less of its memory."""
+        machine, share = station.machine(), 0.9 ** min(5, self._failures.get(station.id, 0))
+        return replace(machine, devices=tuple(replace(d, free=int(d.free * share)) for d in machine.devices))
 
     @property
     def _copies(self) -> int:
