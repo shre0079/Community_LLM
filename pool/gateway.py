@@ -272,6 +272,29 @@ def _messages(body: dict) -> list[dict]:
         content = message.get("content")
         if isinstance(content, list) and any(not isinstance(p, dict) or p.get("type") != "text" for p in content):
             raise BadRequest("This pool's model reads text only.")
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") if isinstance(call, dict) else None
+            if isinstance(function, dict) and not function.get("arguments"):
+                function["arguments"] = "{}"  # some editors leave it empty, and chat formats stumble over that
+    return messages
+
+
+def _limit(body: dict) -> int | None:
+    """The most tokens a reply may have. Clients say "no limit" by leaving it out, with null or with -1."""
+    given = body.get("max_completion_tokens")
+    given = body.get("max_tokens") if given is None else given
+    if given is None or given == -1:
+        return None
+    if not isinstance(given, int) or isinstance(given, bool) or given < 0:
+        raise BadRequest("max_tokens must be a whole number.")
+    return given
+
+
+def _engine_request(body: dict) -> dict:
+    """The parts of an OpenAI-style request that llama-server's /completion understands."""
+    _messages(body)
+    if body.get("n") not in (None, 1) or body.get("logprobs"):
+        raise BadRequest("This pool writes one reply at a time, without logprobs.")
     engine = {k: body[k] for k in PASS_ON if body.get(k) is not None}
     if isinstance(engine.get("stop"), str):
         engine["stop"] = [engine["stop"]]
@@ -281,7 +304,4 @@ def _messages(body: dict) -> list[dict]:
         engine["json_schema"] = {"type": "object"}
     elif wanted.get("type") == "json_schema":
         engine["json_schema"] = (wanted.get("json_schema") or {}).get("schema") or {"type": "object"}
-    limit = body.get("max_completion_tokens", body.get("max_tokens"))
-    if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 0):
-        raise BadRequest("max_tokens must be a whole number.")
-    return {"engine": engine, "limit": limit, "private": bool(body.get("private"))}
+    return {"engine": engine, "limit": _limit(body), "private": bool(body.get("private"))}
