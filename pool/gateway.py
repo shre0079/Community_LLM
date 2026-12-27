@@ -78,12 +78,10 @@ class Gateway:
         chat = Chat(uuid.uuid4().hex, member_id, request)
         self.chats[chat.id] = chat
         try:
-            room = await self._read_request(chat, {k: body[k] for k in ("messages", "chat_template_kwargs") if k in body})
-            if len(chat.prompt) >= room:
-                raise BadRequest(
-                    f"This chat is {len(chat.prompt):,} tokens long and the pool is set to {room:,}. "
-                    "Start a new chat, or ask the manager for a longer chat length."
-                )
+            conversation = {k: body[k] for k in ("messages", "chat_template_kwargs") if body.get(k) is not None}
+            if _has_format(request):  # a format rule applies from the first word on, so there is no room for thinking
+                conversation["chat_template_kwargs"] = {"enable_thinking": False, **conversation.get("chat_template_kwargs", {})}
+            await self._read_request(chat, conversation)
             self.store.chat_start(chat.id, member_id, chat.prompt, request)
             return chat
         except BaseException:
@@ -97,18 +95,24 @@ class Gateway:
         if private and self.desk.lines and not any(line.trusted for line in self.desk.lines.values()):
             raise BadRequest(NO_TRUSTED)
 
-    async def _read_request(self, chat: Chat, conversation: dict) -> int:
-        """Fills in the prompt, asking any line. Returns the longest chat that line takes."""
+    async def _read_request(self, chat: Chat, conversation: dict) -> None:
+        """Fills in the prompt, asking any line."""
         for _ in range(MOVES_LIMIT):
             line = await self.desk.any_line(chat.request["private"])
             try:
                 prompt = await line.engine.prompt(conversation)
                 chat.prompt = await line.engine.tokens(prompt, start=True)
-                chat.request["thinking"] = prompt.rstrip().endswith("<think>")
-                chat.request["model"] = line.model
-                return line.ctx
-            except LineLost:
-                self._doubt(line)
+            except LineLost as e:
+                self._doubt(line, e)
+                continue
+            chat.request["thinking"] = prompt.rstrip().endswith("<think>") and not _has_format(chat.request)
+            chat.request["model"] = line.model
+            if len(chat.prompt) >= line.ctx:
+                raise BadRequest(
+                    f"This chat is {len(chat.prompt):,} tokens long and the pool is set to {line.ctx:,}. "
+                    "Start a new chat, or ask the manager for a longer chat length."
+                )
+            return
         raise LineLost("No line could answer.")
 
     async def resume(self, member_id: str, chat_id: str) -> Chat | None:
@@ -156,7 +160,7 @@ class Gateway:
         # Drop tokens at the end whose text the engine was still holding back. They are written again.
         while chat.pieces and not chat.pieces[-1][1]:
             chat.pieces.pop()
-        constrained = "grammar" in chat.request["engine"] or "json_schema" in chat.request["engine"]
+        constrained = _has_format(chat.request)
         # A format rule starts from the beginning on a new line, so such a reply is written again and compared.
         shown = chat.text if constrained else ""
         if constrained:
@@ -258,8 +262,11 @@ async def _all_tokens(chat: Chat, engine: EngineClient) -> list[int]:
     return tokens + held
 
 
-def _engine_request(body: dict) -> dict:
-    """The parts of an OpenAI-style request that llama-server's /completion understands."""
+def _has_format(request: dict) -> bool:
+    return "grammar" in request["engine"] or "json_schema" in request["engine"]
+
+
+def _messages(body: dict) -> list[dict]:
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) for m in messages):
         raise BadRequest("The request has no messages.")
