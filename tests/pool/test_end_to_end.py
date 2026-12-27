@@ -8,6 +8,7 @@ import psutil
 import pytest
 
 from rig import Machine, Manager, hardware, wait
+from tiny_model import build
 
 QUESTION = "Tell me about the pool"
 LONG = 2500
@@ -19,7 +20,6 @@ def pool(tmp_path, engine_dir, tiny_model):
 
     class Pool:
         manager = Manager(tmp_path / "manager")
-        model = tiny_model
 
         def add(self, name, gb=4, accept=True, **kw):
             m = Machine(tmp_path / name, self.manager.link, name, hardware(gb, **kw))
@@ -28,8 +28,8 @@ def pool(tmp_path, engine_dir, tiny_model):
                 self.manager.accept(name)
             return m
 
-        def load(self, lines, ctx=8192, slots=2):
-            self.manager.post("/api/model", local=str(tiny_model), ctx=ctx, slots=slots)
+        def load(self, lines, model=tiny_model, ctx=8192, slots=2):
+            self.manager.post("/api/model", local=str(model), ctx=ctx, slots=slots)
             return self.manager.ready(lines)
 
     p = Pool()
@@ -51,6 +51,13 @@ def cut_during_reply(machine, victim, after=600, **extra):
     text = machine.chat(QUESTION, LONG, watch, **extra)
     assert done, "the reply ended before the plug was pulled"
     return text
+
+
+def writer(pool) -> str:
+    """The machine that leads the line writing a reply now."""
+    state = pool.manager.state
+    chat = next(c for c in state["chats"] if c["state"] == "writing")
+    return next(x for x in state["lines"] if x["id"] == chat["line"])["stages"][-1]["name"]
 
 
 def holder(pool, line):
@@ -88,23 +95,23 @@ def test_removed_machine_is_locked_out(pool):
 
 def test_reply_survives_losing_the_machine_that_writes_it(pool):
     machines = {n: pool.add(n) for n in ("a", "b", "c")}
-    pool.load(3 - 1)
-    client = machines["c"]
+    client = pool.add("client", gb=0.001)
+    pool.load(2)
     whole = client.chat(QUESTION, LONG)
+    lost = []
 
     def pull():
-        chat = next(c for c in pool.manager.state["chats"] if c["state"] == "writing")
-        line = next(x for x in pool.manager.state["lines"] if x["id"] == chat["line"])
-        name = line["stages"][-1]["name"]
-        if name == "c":
-            pytest.skip("the planner put the chat on the asking machine")
-        machines[name].vanish()
+        lost.append(writer(pool))
+        machines[lost[0]].vanish()
 
     assert cut_during_reply(client, pull) == whole
+    # The machine that was spare takes the lost one's place.
+    lines = wait("a second copy", lambda: len(pool.manager.lines()) == 2 and pool.manager.lines())
+    assert {name for x in lines for name in holder(pool, x)} == set(machines) - set(lost)
 
 
 def test_split_line_survives_losing_a_helper(pool):
-    small = {n: pool.add(n, gb=0.055) for n in ("a", "b")}
+    small = {n: pool.add(n, gb=0.3) for n in ("a", "b")}
     big = pool.add("big", gb=4, bandwidth=10)
     client = pool.add("client", gb=0.001)
     lines = pool.load(2)
@@ -117,19 +124,14 @@ def test_split_line_survives_losing_a_helper(pool):
     assert big.process.poll() is None
 
 
-def test_half_written_characters_survive_a_move(pool):
+def test_half_written_characters_survive_a_move(pool, tmp_path):
     """Hindi letters span several tokens. None may be lost or garbled when the chat changes machine."""
     a, b, client = pool.add("a"), pool.add("b"), pool.add("client", gb=0.001)
-    pool.load(2)
-    phrase = "नमस्ते दोस्त 👋 "
-    grammar = f'root ::= "{phrase * 60}"'
+    pool.load(2, build(tmp_path / "hindi.gguf", hindi=True))
+    whole = client.chat(QUESTION, LONG)
+    assert whole.count("न👋") > 300
 
-    def pull():
-        chat = next(c for c in pool.manager.state["chats"] if c["state"] == "writing")
-        line = next(x for x in pool.manager.state["lines"] if x["id"] == chat["line"])
-        {"a": a, "b": b}[line["stages"][-1]["name"]].vanish()
-
-    assert cut_during_reply(client, pull, after=300, grammar=grammar) == phrase * 60
+    assert cut_during_reply(client, lambda: {"a": a, "b": b}[writer(pool)].vanish()) == whole
 
 
 def test_chat_waits_when_no_line_is_left(pool):
@@ -156,15 +158,25 @@ def test_manager_restart_keeps_members_and_model(pool):
     assert a.chat(QUESTION, 50) == before
 
 
+def test_reply_survives_a_manager_restart(pool):
+    a = pool.add("a")
+    pool.load(1)
+    whole = a.chat(QUESTION, LONG)
+
+    def restart():
+        pool.manager.vanish()
+        pool.manager.start()
+
+    assert cut_during_reply(a, restart) == whole
+
+
 def test_leaving_politely_moves_the_chat(pool):
     a, b, client = pool.add("a"), pool.add("b"), pool.add("client", gb=0.001)
     pool.load(2)
     whole = client.chat(QUESTION, LONG)
 
     def leave():
-        chat = next(c for c in pool.manager.state["chats"] if c["state"] == "writing")
-        line = next(x for x in pool.manager.state["lines"] if x["id"] == chat["line"])
-        {"a": a, "b": b}[line["stages"][-1]["name"]].post("/api/share", {"on": False}).read()
+        {"a": a, "b": b}[writer(pool)].post("/api/share", {"on": False}).read()
 
     assert cut_during_reply(client, leave) == whole
     left = wait("the machine to become free", lambda: next((m for m in pool.manager.state["members"] if m["name"] in "ab" and m["line"] is None), None))
@@ -172,7 +184,7 @@ def test_leaving_politely_moves_the_chat(pool):
 
 
 def test_nothing_is_open_except_the_encrypted_ports(pool):
-    a, b = pool.add("a", gb=0.055), pool.add("b", gb=0.055)
+    a, b = pool.add("a", gb=0.3), pool.add("b", gb=0.3)
     pool.load(1)
     engines = 0
     for app, allowed in ((pool.manager, {pool.manager.port}), (a, {a.port}), (b, {b.port})):

@@ -41,16 +41,19 @@ class App:
 
     def start(self, *args: str):
         self.args = args or self.args
+        self.printed_before = self.log.stat().st_size if self.log.exists() else 0
         self.out = open(self.log, "a")
         self.process = subprocess.Popen(
-            [sys.executable, "-u", "-m", "pool", *self.args], cwd=ROOT, stdout=self.out, stderr=subprocess.STDOUT
+            [sys.executable, "-u", "-m", "pool", *self.args], cwd=ROOT, stdout=self.out, stderr=subprocess.STDOUT,
+            env={**os.environ, "LLAMA_ARG_THREADS": "1"},  # all these machines share one real processor
         )
 
     def printed(self, pattern: str) -> str:
         def look():
+            text = self.log.read_bytes()[self.printed_before:].decode()
             if self.process.poll() is not None:
-                raise AssertionError(f"{self.args[0]} stopped:\n{self.log.read_text()[-3000:]}")
-            found = re.findall(pattern, self.log.read_text())
+                raise AssertionError(f"{self.args[0]} stopped:\n{text[-3000:]}")
+            found = re.findall(pattern, text)
             return found and found[-1]
 
         return wait(f"{pattern!r} from {self.args[0]}", look, 30)
@@ -169,6 +172,7 @@ class Machine(App):
 
     def restart(self):
         self.start("run", *self.common)
+        self.printed("This machine's screen")
 
     def get(self, path):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.ui}{path}", timeout=10) as r:
