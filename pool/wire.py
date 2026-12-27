@@ -18,6 +18,10 @@ class LinkClosed(ConnectionError):
     """The connection ended before an answer came."""
 
 
+LONGEST = 64_000  # bytes in a message
+MOST_QUESTIONS = 32  # that the other side may have open at once
+
+
 class Link:
     """`handlers` answer the other side's questions by name; `heard` receives its news."""
 
@@ -53,6 +57,11 @@ class Link:
             async for message in self._ws:
                 if message.type == aiohttp.WSMsgType.TEXT:
                     self._take(json.loads(message.data))
+                if len(self._tasks) > MOST_QUESTIONS:
+                    log.warning("too many questions at once, hanging up")
+                    break
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            log.warning("the other side sent something odd: %r", e)
         except (ConnectionError, aiohttp.ClientError) as e:  # for example a pong that cannot be sent any more
             log.info("the connection broke: %s", e)
         finally:
@@ -63,13 +72,14 @@ class Link:
             for task in self._tasks:
                 task.cancel()
             await asyncio.gather(*self._tasks, return_exceptions=True)
+            await self.close()
 
     async def close(self) -> None:
         await self._ws.close()
 
     def _take(self, message: dict) -> None:
         if "ask" in message:
-            task = asyncio.create_task(self._reply(message))
+            task = asyncio.create_task(self._reply(message["n"], message["ask"], message["details"]))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         elif "tell" in message:
@@ -80,15 +90,15 @@ class Link:
             else:
                 answer.set_result(message.get("result"))
 
-    async def _reply(self, message: dict) -> None:
-        reply = {"n": message["n"]}
+    async def _reply(self, number: int, question: str, details: dict) -> None:
+        reply = {"n": number}
         try:
-            handler = self._handlers.get(message["ask"])
+            handler = self._handlers.get(question)
             if not handler:
-                raise ValueError(f"unknown question {message['ask']}. Do both computers run the same version?")
-            reply["result"] = await handler(**message["details"])
+                raise ValueError(f"unknown question {question}. Do both computers run the same version?")
+            reply["result"] = await handler(**details)
         except Exception as e:
-            log.info("%s failed", message["ask"], exc_info=True)
+            log.info("%s failed", question, exc_info=True)
             reply["error"] = str(e) or type(e).__name__
         with contextlib.suppress(LinkClosed):
             await self._send(reply)

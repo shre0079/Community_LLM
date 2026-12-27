@@ -83,6 +83,28 @@ async def test_a_connection_that_breaks_ends_quietly():
         async def __anext__(self):
             raise ConnectionResetError("Cannot write to closing transport")
 
+        async def close(self):
+            pass
+
     link = Link(Broken(), {}, print)
     await link.run()
     assert link.closed
+
+
+async def test_someone_who_only_asks_and_never_listens_is_cut_off(ends):
+    here, there, _ = ends
+    asking = [asyncio.create_task(here.ask("slow", 5)) for _ in range(100)]
+    results = await asyncio.wait_for(asyncio.gather(*asking, return_exceptions=True), 3)
+    assert all(isinstance(r, LinkClosed) for r in results)
+    assert there.closed
+
+
+@pytest.mark.parametrize("text", ["{", "[]", "7", '{"ask": 5}', '{"tell": "x"}'])
+async def test_odd_messages_end_the_connection(ends, text):
+    here, there, _ = ends
+    await here._ws.send_str(text)
+    for _ in range(100):
+        if there.closed:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("still connected")
