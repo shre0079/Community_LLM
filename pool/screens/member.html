@@ -59,6 +59,9 @@ summary{cursor:pointer;min-height:44px;display:list-item;line-height:44px;font-w
 .answer pre code{background:none;padding:0;white-space:pre;overflow-wrap:normal;word-break:normal}
 .block{border:1px solid var(--rule);border-radius:8px}
 .block>div{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--panel);padding:2px 4px 2px 12px;border-radius:7px 7px 0 0;font-size:13px}
+#pause{color:var(--soft);font-weight:600;margin:0;display:flex;gap:10px;align-items:center}
+#pause::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--coral);animation:breathe 1.2s ease-in-out infinite alternate}
+@keyframes breathe{to{opacity:.25}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -101,6 +104,7 @@ summary{cursor:pointer;min-height:44px;display:list-item;line-height:44px;font-w
 <div id="log" role="log" aria-label="Chat" aria-live="off">
 <p class="soft" id="empty">Ask anything. The reply comes from your team's own machines.</p>
 </div>
+<div role="status"><p id="pause" hidden></p></div>
 <form class="composer" id="composer">
 <p class="soft" id="no-model" hidden>The manager hasn't chosen a model yet. You can chat once they do.</p>
 <div class="row">
@@ -331,6 +335,7 @@ async function ask(text) {
   follow(true);
   running = { abort: new AbortController(), reply };
   busy(true);
+  watch(reply);
   let frame = 0, failed = "", stopped = false;
   const draw = () => { frame = 0; const was = atBottom(); showAnswer(reply); follow(was); };
   try {
@@ -358,7 +363,21 @@ async function ask(text) {
   cancelAnimationFrame(frame);
   finish(reply, question, failed, stopped);
 }
+// The stream goes quiet while a chat waits or moves to another line. Say so, calmly.
+let quiet = 0;
+function watch(reply) {
+  clearTimeout(quiet);
+  $("pause").hidden = true;
+  if (!reply) return;
+  quiet = setTimeout(() => {
+    const was = atBottom();
+    setText($("pause"), reply.content || reply.thinking ? "Moving your chat to another machine…" : "Waiting for a line…");
+    $("pause").hidden = false;
+    follow(was);
+  }, 2000);
+}
 function received(reply, delta) {
+  if (delta.content || delta.reasoning_content) watch(reply);
   if (typeof delta.content === "string") reply.content += delta.content;
   if (typeof delta.reasoning_content === "string") reply.thinking += delta.reasoning_content;
 }
@@ -376,6 +395,7 @@ function finish(reply, question, failed, stopped) {
   }
   running = null;
   busy(false);
+  watch(null);
   setText($("announce"), failed || (stopped ? "Reply stopped" : "Reply finished"));
   follow(was);
 }
@@ -390,6 +410,7 @@ $("new").addEventListener("click", () => {
   if (running) running.abort.abort();
   turns = [];
   running = null;
+  watch(null);
   for (const node of $("log").querySelectorAll(".msg")) node.remove();
   $("empty").hidden = false;
   busy(false);

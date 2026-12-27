@@ -629,3 +629,16 @@ def test_code_in_a_reply_can_be_copied(page, pool_member):
     answer.get_by_role("button", name="Copy").click()
     expect(answer.get_by_role("button", name="Copied")).to_be_visible()
     assert page.evaluate("navigator.clipboard.readText()") == "ls -la\necho hi"
+
+
+def test_a_long_pause_is_explained_calmly(page, pool_member):
+    pool_member.replies = [[("comment", "waiting"), ("wait", 2.6), ("say", "Start "), ("wait", 2.6), ("say", "end.")]]
+    open_member(page, pool_member)
+    say(page, "Hi")
+    pause = page.locator("#pause")
+    expect(pause).to_be_hidden()
+    expect(pause).to_have_text("Waiting for a line…")
+    expect(pause).to_have_text("Moving your chat to another machine…")
+    expect(page.locator(".msg.assistant .answer")).to_have_text("Start end.")
+    expect(pause).to_be_hidden()
+    expect(page.locator(".msg.assistant .note")).to_have_count(0)
