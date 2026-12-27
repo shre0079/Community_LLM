@@ -63,6 +63,8 @@ summary{cursor:pointer;min-height:44px;display:list-item;line-height:44px;font-w
 #pause::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--coral);animation:breathe 1.2s ease-in-out infinite alternate}
 @keyframes breathe{to{opacity:.25}}
 #tools{margin-bottom:24px;border-top:1px solid var(--rule)}
+.private{display:inline-flex;gap:10px;align-items:center;min-height:44px;cursor:pointer}
+.private input{width:22px;height:22px;min-height:0;accent-color:var(--btn)}
 code.address{display:block;flex:1 1 220px;font:15px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--panel);border-radius:6px;padding:10px 12px;user-select:all;word-break:break-all}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
@@ -115,7 +117,11 @@ code.address{display:block;flex:1 1 220px;font:15px/1.5 ui-monospace,SFMono-Regu
 <button id="send">Send</button>
 <button type="button" id="stop" class="bad" hidden>Stop</button>
 </div>
-<button type="button" class="quiet" id="new" style="margin-top:8px">New chat</button>
+<div class="row" style="margin-top:8px">
+<button type="button" class="quiet" id="new">New chat</button>
+<label class="private"><input type="checkbox" id="private"> <span>Private chat</span></label>
+</div>
+<p class="soft" id="private-note" hidden>Only machines that the manager trusts will read and answer this. The owner of any machine that answers a chat could read it.</p>
 </form>
 <details id="tools">
 <summary>Use it in other tools</summary>
@@ -350,7 +356,7 @@ async function ask(text) {
     const answer = await fetch("/v1/chat/completions", { method: "POST", signal: running.abort.signal,
       headers: { "Content-Type": "application/json", "X-Pool": "1" },
       body: JSON.stringify({ model: state.model ? state.model.name : "pool", stream: true,
-        messages: turns.map(t => ({ role: t.role, content: t.content })) }) });
+        private: $("private").checked || undefined, messages: turns.map(t => ({ role: t.role, content: t.content })) }) });
     if (!answer.ok) {
       const error = (await answer.json().catch(() => ({}))).error;
       throw new Error((error && (error.message || error)) || "The pool couldn't answer. Try again.");
@@ -424,6 +430,7 @@ $("new").addEventListener("click", () => {
   busy(false);
   $("message").focus();
 });
+$("private").addEventListener("change", () => { $("private-note").hidden = !$("private").checked; });
 $("composer").addEventListener("submit", event => {
   event.preventDefault();
   const text = $("message").value.trim();

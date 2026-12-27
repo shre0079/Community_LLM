@@ -501,6 +501,17 @@ def test_chat_streams_the_reply_and_sends_the_history(page, pool_member):
                                 {"role": "user", "content": "More"}]
 
 
+def test_a_private_chat_asks_for_trusted_machines_only(page, pool_member):
+    pool_member.replies = [[("say", "Sure.")]]
+    open_member(page, pool_member)
+    page.get_by_label("Your message").fill("Something for the team only")
+    page.get_by_label("Private chat").check()
+    page.get_by_role("button", name="Send").click()
+    expect(page.locator(".msg.assistant .answer")).to_have_text("Sure.")
+    assert [body.get("private") for path, body, _ in pool_member.posts if path.endswith("completions")] == [True]
+    expect(page.get_by_label("Private chat")).to_be_checked()
+
+
 def test_chat_says_when_a_reply_fails_and_gives_the_question_back(page, pool_member):
     page.allowed_errors.append("503")
     pool_member.replies = [[("refuse", "No line is ready yet")], [("say", "Half"), ("cut",)]]
