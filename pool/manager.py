@@ -76,11 +76,11 @@ class Manager:
         print(f"Manager screen: http://127.0.0.1:{self.ui_port}/#{token}", flush=True)
         print(f"Join link for the machines: {self.join_link}", flush=True)
         print(f"Other machines must be able to reach port {self.port} on this computer.", flush=True)
-        if choice := self.store.get("model"):
-            self._get(choice)
+        bring_back = asyncio.create_task(self._bring_back())
         try:
             await asyncio.gather(self.lines.run(), self._tell_machines(), self._keep_house())
         finally:
+            bring_back.cancel()
             if self._fetch:
                 self._fetch.cancel()
             await self.lines.stop()
@@ -201,11 +201,22 @@ class Manager:
             if (repo, path) not in self._files:
                 raise Problem("This file is not there any more. Look at the list again.", 404)
             choice["file"] = asdict(self._files[repo, path])
-        self.store.put("model", choice)
+        self.store.put("next_model", choice)  # so that a download goes on after a restart
         self._get(choice)
+
+    async def _bring_back(self) -> None:
+        """After a restart: the model that was in use, then the one that was on its way."""
+        for key in ("model", "next_model"):
+            if choice := self.store.get(key):
+                self._get(choice)
+                mine = self._fetch
+                await asyncio.wait([mine])
+                if self._fetch is not mine:  # the manager chose something else
+                    return
 
     def stop_model(self) -> None:
         self.store.put("model", None)
+        self.store.put("next_model", None)
         if self._fetch:
             self._fetch.cancel()
         self.model = self.fetching = None
@@ -238,9 +249,13 @@ class Manager:
             model = Model(name, path, sha256, path.stat().st_size, fetching.quant, info, ctx, choice["slots"])
         except (OSError, ValueError, Problem) as e:
             fetching.error, fetching.failed = str(e), True
+            if self.store.get("next_model") == choice:
+                self.store.put("next_model", None)
             self.store.log("model", f"{fetching.name} can't be used: {e}")
             return
         self.model, self.fetching = model, None
+        self.store.put("model", choice)
+        self.store.put("next_model", None)
         self.lines.use(model)
         self.store.log("model", f"{model.name} was chosen.")
 
