@@ -170,10 +170,10 @@ async def _fetch_rest(
     patient = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=60)
     async with session.get(url, headers=headers, timeout=patient) as response:
         if response.status not in (200, 206):
-            raise ValueError(f"Hugging Face answered {response.status} for {url}")
+            raise ValueError(f"The download failed with error {response.status} for {file.path}")
         resumed = response.status == 206 and response.headers.get("Content-Range", "").startswith(f"bytes {have}-")
         if response.status == 206 and not resumed:
-            raise ValueError("Hugging Face sent the wrong part of the file")
+            raise ValueError("The download server sent the wrong part of the file")
         have = have if resumed else 0
         with open(part, "ab" if resumed else "wb") as out:
             async for chunk in response.content.iter_chunked(1 << 20):
