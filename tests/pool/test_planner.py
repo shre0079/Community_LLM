@@ -1,5 +1,10 @@
+import random
+import time
+from dataclasses import replace
+from itertools import combinations
+
 from pool.gguf import ModelInfo
-from pool.planner import Device, Line, Machine, Placement, line_bytes, plan, read_ms, token_ms
+from pool.planner import Device, Line, Machine, Placement, Plan, line_bytes, plan, read_ms, token_ms
 
 GB = 10**9
 CTX, SLOTS = 8192, 2
@@ -194,3 +199,121 @@ def test_reading_a_prompt_is_quicker_per_token_than_writing_and_pays_the_network
     assert read_ms(line, pool, small(), 4000) < 4000 * line.ms
     slow = [machine("a", 8, 100, mbps=100), machine("b", 8, 100, mbps=100)]
     assert read_ms(line, slow, small(), 4000) > read_ms(line, pool, small(), 4000)
+
+
+def random_model(r: random.Random, uniform: bool = False) -> ModelInfo:
+    layers = r.randint(2, 64)
+    mixture = r.random() < 0.4
+    each = r.randint(50, 900) * 1_000_000
+    weights = [each if uniform else r.randint(each // 4, each) for _ in range(layers)]
+    hybrid = [0 if not uniform and r.random() < 0.3 else r.randint(1, 4000) for _ in range(layers)]
+    return small(
+        layers=layers, layer_bytes=tuple(weights),
+        expert_bytes=tuple(int(w * 0.9) if mixture else 0 for w in weights),
+        experts=64 if mixture else 0, experts_used=8 if mixture else 0,
+        kv_per_token=(1000,) * layers if uniform else tuple(hybrid),
+        input_bytes=r.randint(0, 1) * GB, output_bytes=r.randint(0, 1) * GB,
+        file_bytes=sum(weights),
+    )
+
+
+def random_machine(r: random.Random, id: str) -> Machine:
+    kind = r.choice(["cuda", "cuda", "metal", "vulkan", "cpu"])
+    cards = []
+    for i in range(r.choice([1, 1, 1, 2])):
+        total = r.randint(2, 48) * GB
+        cards.append(Device(f"g{i}", kind, total, int(total * r.uniform(0.3, 1)), r.choice([60, 120, 300, 900])))
+    return Machine(
+        id, id, tuple(cards), r.randint(0, 64) * GB, 60, link=r.choice(["wired"] * 4 + ["wifi"]),
+        can_lead=r.random() < 0.85, shared=kind in ("metal", "cpu"),
+    )
+
+
+def check(result: Plan, machines: list[Machine], info: ModelInfo, ctx: int, slots: int) -> None:
+    by_id = {m.id: m for m in machines}
+    used = [id for line in result.lines for id in line.machines]
+    assert len(used) == len(set(used)) and sorted(used + list(result.spare)) == sorted(by_id)
+    assert len(result.lines) <= 2
+    room = min(500_000_000, info.file_bytes // 10 + 64_000_000)
+    for line in result.lines:
+        group = [by_id[id] for id in line.machines]
+        assert len(group) <= 4 and by_id[line.lead].can_lead
+        assert len(group) == 1 or all(m.link == "wired" for m in group)
+        assert not line.spill or (len(group) == 1 and not group[0].shared and group[0].devices[0].kind != "cpu")
+        assert sum(line.layers_of(id) for id in line.machines) == info.layers
+        at, in_ram = 0, 0
+        for p, m in zip(line.placements, group):
+            assert len(p.layers) == len(m.devices) and sum(p.layers) >= 1
+            for i, (d, count) in enumerate(zip(m.devices, p.layers)):
+                need = info.input_bytes + info.output_bytes if m.id == line.lead and i == len(p.layers) - 1 else 0
+                for n in range(at, at + count):
+                    cost = info.layer_bytes[n] + info.kv_per_token[n] * ctx * slots
+                    moved = (info.expert_bytes[n] if info.mixture else cost) if n < line.spill else 0
+                    need, in_ram = need + cost - moved, in_ram + moved
+                at += count
+                ceiling = 0.72 if m.shared or d.kind == "cpu" else 0.9
+                assert not need or need <= min(d.free, int(d.total * ceiling)) - room
+        assert at == info.layers
+        assert in_ram <= group[0].ram_free
+
+
+def test_every_plan_keeps_the_rules_on_random_pools():
+    r, two, spilled, grouped = random.Random(1), 0, 0, 0
+    for _ in range(300):
+        info = random_model(r)
+        machines = [random_machine(r, f"m{i}") for i in range(r.randint(1, 7))]
+        ctx = r.choice([4096, 32768])
+        first = plan(machines, info, ctx)
+        check(first, machines, info, ctx, 2)
+        keep = first.lines[: r.randint(0, len(first.lines))]
+        again = plan(machines + [random_machine(r, "new")], info, ctx, keep=keep)
+        assert again.lines[: len(keep)] == keep
+        two += len(first.lines) == 2
+        spilled += any(line.spill for line in first.lines)
+        grouped += any(len(line.machines) > 1 for line in first.lines)
+    assert min(two, spilled, grouped) > 10, "the random pools are too easy or too hard"
+
+
+def holds(group: tuple[Machine, ...], info: ModelInfo) -> bool:
+    """Brute force for equal layers and one device each: whole layers per machine, added up."""
+    if len(group) > 4 or (len(group) > 1 and any(m.link == "wifi" for m in group)):
+        return False
+    room = min(500_000_000, info.file_bytes // 10 + 64_000_000)
+    cost = info.layer_bytes[0] + info.kv_per_token[0] * 8192 * 2
+    for lead in group:
+        fits = []
+        for m in group:
+            d = m.devices[0]
+            ceiling = 0.72 if m.shared or d.kind == "cpu" else 0.9
+            space = min(d.free, int(d.total * ceiling)) - room
+            space -= info.input_bytes + info.output_bytes if m is lead else 0
+            fits.append(max(0, space) // cost if space >= 0 else -1)
+        if lead.can_lead and min(fits) >= 0 and fits[group.index(lead)] >= 1 and sum(fits) >= info.layers:
+            return True
+    return False
+
+
+def test_two_lines_whenever_two_separate_groups_fit():
+    r, seen = random.Random(2), [0, 0, 0]
+    for _ in range(300):
+        info = random_model(r, uniform=True)
+        machines = []
+        for i in range(r.randint(2, 6)):
+            m = random_machine(r, f"m{i}")
+            machines.append(replace(m, devices=m.devices[:1], ram_free=0))
+        fitting = [set(g) for n in range(1, len(machines) + 1) for g in combinations([m.id for m in machines], n)
+                   if holds(tuple(m for m in machines if m.id in g), info)]
+        possible = 2 if any(a.isdisjoint(b) for a in fitting for b in fitting) else int(bool(fitting))
+        assert len(plan(machines, info, 8192).lines) == possible
+        seen[possible] += 1
+    assert min(seen) > 20, seen
+
+
+def test_twelve_machines_are_planned_within_a_second():
+    info = moe(22.29, layers=64)
+    machines = [machine(f"m{i}", 8 + i % 3, 100 + 50 * i, ram=32) for i in range(12)]
+    started = time.perf_counter()
+    assert len(plan(machines, info).lines) == 2
+    took = time.perf_counter() - started
+    print(f"12 machines: {took:.3f} s")
+    assert took < 1
