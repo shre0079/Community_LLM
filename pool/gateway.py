@@ -12,6 +12,8 @@ from pool.engine_client import BadRequest, EngineClient, LineLost
 from pool.store import Store
 
 MOVES_LIMIT = 6
+NO_MODEL = "The manager has not started a model yet."
+OTHER_MODEL = "The manager changed the model while this was being written. Please ask again."
 UNKNOWN = -1  # stands for a token whose ID llama-server did not tell us
 PASS_ON = (
     "temperature", "top_p", "top_k", "min_p", "typical_p", "presence_penalty", "frequency_penalty", "repeat_penalty",
@@ -71,6 +73,8 @@ class Gateway:
 
     async def start(self, member_id: str, body: dict) -> Chat:
         """Checks a request and turns it into tokens. Waits until some line is there to do it."""
+        if not self.desk.model:
+            raise LineLost(NO_MODEL)
         request = _engine_request(body)
         chat = Chat(uuid.uuid4().hex, member_id, request)
         self.chats[chat.id] = chat
@@ -95,6 +99,7 @@ class Gateway:
                 prompt = await line.engine.prompt(conversation)
                 chat.prompt = await line.engine.tokens(prompt, start=True)
                 chat.request["thinking"] = prompt.rstrip().endswith("<think>")
+                chat.request["model"] = line.model
                 return line.ctx
             except LineLost:
                 self._doubt(line)
@@ -122,6 +127,8 @@ class Gateway:
                 seat = await self.desk.take(chat.member_id, chat.tokens, chat.request["private"])
                 try:
                     chat.line_id, chat.state = seat.line.id, "reading"
+                    if seat.line.model != chat.request["model"]:
+                        raise BadRequest(OTHER_MODEL)
                     async with contextlib.aclosing(self._write_on(seat, chat)) as pieces:
                         async for text in pieces:
                             yield text
@@ -188,11 +195,13 @@ class Gateway:
                     yield text
                 if chat.stopped.is_set():
                     return
-                if line.leaving and self.desk.elsewhere(line):
+                if line.leaving and self.desk.elsewhere(line, chat.request["private"]):
                     raise LineLost("the machine is leaving")
 
     async def tools(self, member_id: str, body: dict) -> AsyncIterator[bytes]:
         """Requests with tools use llama-server's own format. They can start again, but not continue half-way."""
+        if not self.desk.model:
+            raise LineLost(NO_MODEL)
         chat = Chat(uuid.uuid4().hex, member_id, {"private": bool(body.get("private"))})
         self.chats[chat.id] = chat
         body = {k: v for k, v in body.items() if k not in ("private", "id_slot", "model")}

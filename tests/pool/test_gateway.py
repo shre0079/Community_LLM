@@ -60,12 +60,12 @@ class FakeEngine:
 
 
 def line(number, engine=None, **kw):
-    return ServingLine(number, engine or FakeEngine(), **{"ctx": 1000, "ms": 10, "read_ms": 1, **kw})
+    return ServingLine(number, engine or FakeEngine(), **{"model": "m", "ctx": 1000, "ms": 10, "read_ms": 1, **kw})
 
 
 @pytest.fixture
 def gate(tmp_path):
-    gate = Gateway(Store(tmp_path), Desk())
+    gate = Gateway(Store(tmp_path), Desk("m"))
     gate.recheck_s = 0.01
     return gate
 
@@ -92,11 +92,11 @@ async def test_reply_and_record(gate):
 
 @pytest.mark.parametrize("seed", range(40))
 async def test_any_crash_leaves_the_same_reply(tmp_path, seed):
-    calm = Gateway(Store(tmp_path / "calm"), Desk())
+    calm = Gateway(Store(tmp_path / "calm"), Desk("m"))
     calm.desk.open(line(1), 1)
     whole = await reply(calm)
     dice = random.Random(seed)
-    rough = Gateway(Store(tmp_path / "rough"), Desk())
+    rough = Gateway(Store(tmp_path / "rough"), Desk("m"))
     for n in range(1, 5):
         rough.desk.open(line(n, FakeEngine(dice.randrange(1, 60))), 1)
     seen = []
@@ -110,7 +110,7 @@ async def test_any_crash_leaves_the_same_reply(tmp_path, seed):
 async def test_token_limit_counts_across_moves(tmp_path, seed):
     dice = random.Random(seed)
     limit = dice.randrange(1, 60)
-    calm, rough = (Gateway(Store(tmp_path / n), Desk()) for n in ("calm", "rough"))
+    calm, rough = (Gateway(Store(tmp_path / n), Desk("m")) for n in ("calm", "rough"))
     calm.desk.open(line(1), 1)
     rough.desk.open(line(1, FakeEngine(dice.randrange(1, 40))), 1)
     rough.desk.open(line(2, FakeEngine(dice.randrange(1, 40))), 1)
@@ -210,7 +210,7 @@ async def test_format_rules_say_so_if_the_second_try_differs(gate):
 
 @pytest.mark.parametrize("cut", [1, 7, 25])
 async def test_a_member_who_lost_the_connection_gets_the_rest(tmp_path, cut):
-    gate = Gateway(Store(tmp_path), Desk())
+    gate = Gateway(Store(tmp_path), Desk("m"))
     gate.desk.open(line(1), 1)
     whole = await reply(gate)
     chat, out = await gate.start("me", ask()), ""
@@ -220,7 +220,7 @@ async def test_a_member_who_lost_the_connection_gets_the_rest(tmp_path, cut):
             if len(out) >= cut:
                 break
     gate.store.close()
-    again = Gateway(Store(tmp_path), Desk())  # the manager app was restarted
+    again = Gateway(Store(tmp_path), Desk("m"))  # the manager app was restarted
     again.desk.open(line(1), 1)
     assert await again.resume("someone else", chat.id) is None
     back = await again.resume("me", chat.id)
@@ -270,3 +270,19 @@ async def test_bad_requests_are_explained(gate, body, words):
     with pytest.raises(BadRequest, match=words):
         await gate.start("me", body)
     assert gate.chats == {}
+
+
+async def test_without_a_model_there_is_nothing_to_wait_for(tmp_path):
+    gate = Gateway(Store(tmp_path), Desk())
+    with pytest.raises(LineLost, match="not started a model"):
+        await gate.start("ann", ask("hello"))
+
+
+async def test_a_reply_is_not_continued_by_another_model(gate):
+    gate.desk.open(line(1), 1)
+    chat = await gate.start("ann", ask())
+    gate.desk.close(1)
+    gate.desk.open(line(2, model="other"), 1)
+    with pytest.raises(BadRequest, match="changed the model"):
+        async for _ in gate.write(chat):
+            pass

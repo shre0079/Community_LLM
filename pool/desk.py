@@ -1,8 +1,9 @@
 """Decides which line takes which chat, and shares the lines out fairly."""
 import asyncio
+import time
 from dataclasses import dataclass, field
 
-from pool.engine_client import EngineClient
+from pool.engine_client import EngineClient, LineLost
 
 REPLY_GUESS = 200  # tokens a reply is assumed to need when choosing a line
 
@@ -15,6 +16,7 @@ class ServingLine:
     ms: float  # per written token
     read_ms: float  # per prompt token
     trusted: bool = False
+    model: str = ""
     leaving: bool = False
     down: bool = False  # stopped answering, and not checked yet
     seats: list["Seat"] = field(default_factory=list)
@@ -47,6 +49,7 @@ class _Waiter:
     tokens: list[int]
     trusted_only: bool
     seat: asyncio.Future
+    since: float = field(default_factory=time.monotonic)
 
 
 def _common(a: list[int], b: list[int]) -> int:
@@ -59,8 +62,9 @@ def _common(a: list[int], b: list[int]) -> int:
 class Desk:
     """Hands out seats: to whoever has the fewest first, on the line that will finish their reply soonest."""
 
-    def __init__(self):
+    def __init__(self, model: str = ""):
         self.lines: dict[int, ServingLine] = {}
+        self.model = model  # the one new chats should use
         self._waiting: list[_Waiter] = []
         self._opened = asyncio.Event()
 
@@ -81,14 +85,17 @@ class Desk:
     async def any_line(self, trusted_only: bool = False) -> ServingLine:
         """A line for a quick question that needs no seat. Waits until there is one."""
         while True:
-            fit = [x for x in self.lines.values() if not x.down and (x.trusted or not trusted_only)]
+            fit = [x for x in self.lines.values() if x.model == self.model and not x.down and (x.trusted or not trusted_only)]
             if fit:
                 return min(fit, key=lambda x: (x.leaving, x.ms))
             await self._opened.wait()
 
-    def elsewhere(self, line: ServingLine) -> bool:
+    def elsewhere(self, line: ServingLine, trusted_only: bool = False) -> bool:
         """Whether a chat on this line could go on another one."""
-        return any(x is not line and x.open for x in self.lines.values())
+        return any(
+            x is not line and x.open and x.model == line.model and (x.trusted or not trusted_only)
+            for x in self.lines.values()
+        )
 
     async def take(self, member_id: str, tokens: list[int], trusted_only: bool = False) -> Seat:
         waiter = _Waiter(member_id, tokens, trusted_only, asyncio.get_running_loop().create_future())
@@ -99,7 +106,7 @@ class Desk:
         except asyncio.CancelledError:
             if waiter in self._waiting:
                 self._waiting.remove(waiter)
-            elif waiter.seat.done() and not waiter.seat.cancelled():
+            elif waiter.seat.done() and not waiter.seat.cancelled() and not waiter.seat.exception():
                 self.give_back(waiter.seat.result())
             raise
 
@@ -108,6 +115,17 @@ class Desk:
         seat.held = held if held is not None else []
         self._serve()
 
+    def longest_wait(self) -> float:
+        """How many seconds the first in the queue has waited."""
+        return max((time.monotonic() - w.since for w in self._waiting), default=0.0)
+
+    def send_away(self, reason: str) -> None:
+        """Tells everyone in the queue that there is nothing to wait for."""
+        waiting, self._waiting = self._waiting, []
+        for waiter in waiting:
+            if not waiter.seat.done():
+                waiter.seat.set_exception(LineLost(reason))
+
     def _using(self, member_id: str) -> int:
         return sum(seat.member_id == member_id for line in self.lines.values() for seat in line.seats)
 
@@ -115,7 +133,7 @@ class Desk:
         served = True
         while served:
             served = False
-            for waiter in sorted(self._waiting, key=lambda w: self._using(w.member_id)):
+            for waiter in sorted((w for w in self._waiting if not w.seat.done()), key=lambda w: self._using(w.member_id)):
                 if seat := self._best(waiter):
                     seat.member_id = waiter.member_id
                     self._waiting.remove(waiter)
