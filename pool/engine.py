@@ -1,5 +1,16 @@
 """Fetches the pinned llama.cpp build and runs it."""
+import asyncio
+import hashlib
+import os
+import posixpath
+import shutil
+import tarfile
+import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+import aiohttp
 
 TAG = "b13729"
 BASE_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{TAG}/"
@@ -52,6 +63,10 @@ _ARCHIVES: dict[str, tuple[tuple[str, str], ...]] = {
 }
 
 
+class EngineError(Exception):
+    """Something went wrong with the engine, said in plain words."""
+
+
 @dataclass(frozen=True)
 class Build:
     """One official engine build: its archives and their SHA-256."""
@@ -77,3 +92,119 @@ def pick_build(system: str, machine: str, nvidia_driver: float | None, has_gpu: 
     if driver >= (527 if system == "windows" else 525):
         return _build(f"{system}-cuda-{'12.4' if system == 'windows' else '12.8'}")
     return _build(f"{system}-{'vulkan' if has_gpu else 'cpu'}")
+
+
+def _program(name: str) -> str:
+    return f"{name}.exe" if os.name == "nt" else name
+
+
+async def install(
+    session: aiohttp.ClientSession, build: Build, root: Path, progress: Callable[[float], None] | None = None
+) -> Path:
+    """The folder with llama-server and ggml-rpc-server, downloading and checking it the first time."""
+    override = os.environ.get("POOL_ENGINE_DIR")
+    if override:
+        return Path(override)
+    final = Path(root) / f"{build.key}-{TAG}"
+    if final.is_dir():
+        return final
+    partial = final.with_name(f".{final.name}.partial")
+    shutil.rmtree(partial, ignore_errors=True)
+    out = partial / "out"
+    out.mkdir(parents=True)
+    try:
+        for i, (name, digest) in enumerate(build.archives):
+
+            def step(share: float, done: int = i) -> None:
+                if progress:
+                    progress((done + share) / len(build.archives))
+
+            await _download(session, name, digest, partial / name, step)
+            await asyncio.to_thread(_extract, partial / name, out)
+        for program in ("llama-server", "ggml-rpc-server"):
+            if not (out / _program(program)).is_file():
+                raise EngineError(f"The engine download has no {program}.")
+        out.rename(final)
+    finally:
+        shutil.rmtree(partial, ignore_errors=True)
+    return final
+
+
+async def _download(
+    session: aiohttp.ClientSession, name: str, digest: str, dest: Path, step: Callable[[float], None]
+) -> None:
+    sha, got = hashlib.sha256(), 0
+    try:
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=60)
+        async with session.get(BASE_URL + name, timeout=timeout) as response:
+            response.raise_for_status()
+            with open(dest, "wb") as f:
+                async for chunk in response.content.iter_chunked(1 << 20):
+                    f.write(chunk)
+                    sha.update(chunk)
+                    got += len(chunk)
+                    step(got / max(response.content_length or 0, got))
+    except (aiohttp.ClientError, TimeoutError, asyncio.TimeoutError) as e:
+        raise EngineError(f"The engine download failed ({name}): {e}") from e
+    if sha.hexdigest() != digest:
+        raise EngineError(f"The download of {name} does not match its expected SHA-256, so it was not used.")
+
+
+def _extract(archive: Path, out: Path) -> None:
+    """Unpacks an archive into out, refusing anything that could land outside it."""
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as z:
+            members = [m for m in z.infolist() if not m.is_dir()]
+            for member, path in zip(members, _places([m.filename for m in members], out)):
+                with z.open(member) as source:
+                    _write(source, path)
+        return
+    with tarfile.open(archive) as tar:
+        members = [m for m in tar.getmembers() if not m.isdir()]
+        links = []
+        for member, path in zip(members, _places([m.name for m in members], out)):
+            if member.isfile():
+                with tar.extractfile(member) as source:
+                    _write(source, path)
+            elif member.issym():
+                links.append((path, member.linkname))
+            else:
+                raise _unsafe(member.name)
+    _link(links, out)
+
+
+def _unsafe(name: str) -> EngineError:
+    return EngineError(f"The engine archive has an unsafe entry: {name}")
+
+
+def _places(names: list[str], out: Path) -> list[Path]:
+    """Where each entry goes, without the archive's single top folder."""
+    parts = []
+    for name in names:
+        path = PurePosixPath(name)
+        if path.is_absolute() or ".." in path.parts or "\\" in name or ":" in name:
+            raise _unsafe(name)
+        parts.append(path.parts)
+    nested = all(len(p) > 1 for p in parts) and len({p[0] for p in parts}) == 1
+    return [out.joinpath(*(p[1:] if nested else p)) for p in parts]
+
+
+def _write(source, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        shutil.copyfileobj(source, f)
+    path.chmod(0o755)
+
+
+def _link(links: list[tuple[Path, str]], out: Path) -> None:
+    """Makes symlinks after all files, so nothing is ever written through one."""
+    for path, target in links:
+        inside = posixpath.normpath(posixpath.join(path.parent.relative_to(out).as_posix(), target))
+        if posixpath.isabs(target) or inside == ".." or inside.startswith("../"):
+            raise _unsafe(f"{path.name} -> {target}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
+    real = out.resolve()
+    for path, target in links:
+        if not path.resolve().is_relative_to(real):
+            raise _unsafe(f"{path.name} -> {target}")

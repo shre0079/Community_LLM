@@ -1,4 +1,12 @@
+import hashlib
+import io
+import os
+import tarfile
+import zipfile
+
+import aiohttp
 import pytest
+from aiohttp import web
 
 from pool import engine
 
@@ -40,3 +48,179 @@ def test_every_archive_is_pinned():
     assert all(len(digest) == 64 and int(digest, 16) for _, digest in archives)
     for b in builds:
         assert len(b.archives) == (2 if "cuda" in b.key else 1)
+
+
+def tar_archive(*entries) -> bytes:
+    """entries: (name, content) for a file, (name, ("link", target)) for a symlink."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        for name, content in entries:
+            info = tarfile.TarInfo(name)
+            if isinstance(content, tuple):
+                info.type, info.linkname = {"link": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE, "fifo": tarfile.FIFOTYPE}[content[0]], content[1]
+                tar.addfile(info)
+            else:
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+    return out.getvalue()
+
+
+def zip_archive(*entries) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for name, content in entries:
+            z.writestr(name, content)
+    return out.getvalue()
+
+
+SUFFIX = ".exe" if os.name == "nt" else ""
+PROGRAMS = [(f"llama-b13729/llama-server{SUFFIX}", b"server"), (f"llama-b13729/ggml-rpc-server{SUFFIX}", b"rpc")]
+
+
+class Releases:
+    """A pretend download site."""
+
+    def __init__(self):
+        self.files, self.asked, self.cut = {}, [], set()
+
+    def build(self, *archives: tuple[str, bytes], digest: str | None = None) -> engine.Build:
+        self.files.update(archives)
+        return engine.Build("test", tuple((n, digest or hashlib.sha256(b).hexdigest()) for n, b in archives))
+
+    async def serve(self, request):
+        name = request.match_info["name"]
+        self.asked.append(name)
+        body = self.files[name]
+        if name not in self.cut:
+            return web.Response(body=body)
+        response = web.StreamResponse()
+        response.content_length = len(body)
+        await response.prepare(request)
+        await response.write(body[: len(body) // 2])
+        request.transport.close()
+        return response
+
+
+@pytest.fixture
+async def releases(monkeypatch):
+    site = Releases()
+    app = web.Application()
+    app.router.add_get("/{name}", site.serve)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    monkeypatch.setattr(engine, "BASE_URL", f"http://127.0.0.1:{runner.addresses[0][1]}/")
+    monkeypatch.delenv("POOL_ENGINE_DIR", raising=False)
+    async with aiohttp.ClientSession() as session:
+        site.session = session
+        yield site
+    await runner.cleanup()
+
+
+def leftovers(root):
+    return sorted(p.name for p in root.iterdir()) if root.exists() else []
+
+
+async def test_install_unpacks_programs_and_library_links(releases, tmp_path):
+    build = releases.build(
+        ("a.tar.gz", tar_archive(*PROGRAMS, ("llama-b13729/libx.so.1.0", b"lib"), ("llama-b13729/libx.so.1", ("link", "libx.so.1.0")),
+                                 ("llama-b13729/libx.so", ("link", "libx.so.1")))),
+        ("cudart.zip", zip_archive(("cudart.dll", b"cuda"))),
+    )
+    seen = []
+    folder = await engine.install(releases.session, build, tmp_path / "engines", seen.append)
+    assert (folder / f"llama-server{SUFFIX}").read_bytes() == b"server"
+    assert (folder / "libx.so").read_bytes() == b"lib"
+    assert (folder / "cudart.dll").read_bytes() == b"cuda"
+    if os.name != "nt":
+        assert os.access(folder / "llama-server", os.X_OK) and os.access(folder / "ggml-rpc-server", os.X_OK)
+    assert seen == sorted(seen) and seen[-1] == 1.0
+    assert leftovers(tmp_path / "engines") == [folder.name]
+
+
+async def test_second_install_asks_for_nothing(releases, tmp_path):
+    build = releases.build(("a.tar.gz", tar_archive(*PROGRAMS)))
+    first = await engine.install(releases.session, build, tmp_path)
+    assert await engine.install(releases.session, build, tmp_path) == first
+    assert releases.asked == ["a.tar.gz"]
+
+
+async def test_override_folder_is_returned_as_is(releases, tmp_path, monkeypatch):
+    monkeypatch.setenv("POOL_ENGINE_DIR", str(tmp_path / "mine"))
+    build = releases.build(("a.tar.gz", tar_archive(*PROGRAMS)))
+    assert await engine.install(releases.session, build, tmp_path) == tmp_path / "mine"
+    assert releases.asked == []
+
+
+async def test_wrong_hash_is_refused_before_unpacking(releases, tmp_path, monkeypatch):
+    def never(*args):
+        raise AssertionError("unpacked an unchecked file")
+
+    monkeypatch.setattr(engine, "_extract", never)
+    build = releases.build(("a.tar.gz", tar_archive(*PROGRAMS)), digest="0" * 64)
+    with pytest.raises(engine.EngineError, match="does not match"):
+        await engine.install(releases.session, build, tmp_path)
+    assert leftovers(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        ("../evil", b"x"),
+        ("llama-b13729/../../evil", b"x"),
+        ("/tmp/evil", b"x"),
+        ("llama-b13729/out", ("link", "../../evil")),
+        ("llama-b13729/out", ("link", "/etc/passwd")),
+        ("llama-b13729/out", ("hard", "llama-b13729/llama-server")),
+        ("llama-b13729/pipe", ("fifo", "")),
+    ],
+)
+async def test_unsafe_tar_entries_are_refused(releases, tmp_path, bad):
+    build = releases.build(("a.tar.gz", tar_archive(*PROGRAMS, bad)))
+    with pytest.raises(engine.EngineError, match="unsafe"):
+        await engine.install(releases.session, build, tmp_path / "engines")
+    assert leftovers(tmp_path / "engines") == []
+    assert leftovers(tmp_path) == ["engines"]
+
+
+async def test_links_that_only_escape_together_are_refused(releases, tmp_path):
+    chain = [("llama-b13729/here", ("link", ".")), ("llama-b13729/out", ("link", "here/.."))]
+    build = releases.build(("a.tar.gz", tar_archive(*PROGRAMS, *chain)))
+    with pytest.raises(engine.EngineError, match="unsafe"):
+        await engine.install(releases.session, build, tmp_path / "engines")
+    assert leftovers(tmp_path / "engines") == []
+
+
+@pytest.mark.parametrize("name", ["../evil", "/tmp/evil", "..\\evil", "C:/evil"])
+async def test_unsafe_zip_entries_are_refused(releases, tmp_path, name):
+    build = releases.build(("a.zip", zip_archive((f"llama-server{SUFFIX}", b"s"), (name, b"x"))))
+    with pytest.raises(engine.EngineError, match="unsafe"):
+        await engine.install(releases.session, build, tmp_path / "engines")
+    assert leftovers(tmp_path / "engines") == []
+
+
+async def test_interrupted_download_leaves_nothing_usable(releases, tmp_path):
+    build = releases.build(("a.tar.gz", tar_archive(*PROGRAMS)), ("b.zip", zip_archive(("cudart.dll", b"c" * 100000))))
+    releases.cut.add("b.zip")
+    with pytest.raises(engine.EngineError, match="download"):
+        await engine.install(releases.session, build, tmp_path)
+    assert leftovers(tmp_path) == []
+    releases.cut.clear()
+    folder = await engine.install(releases.session, build, tmp_path)
+    assert (folder / "cudart.dll").exists()
+
+
+async def test_half_finished_install_from_a_killed_program_is_redone(releases, tmp_path):
+    (tmp_path / ".test-b13729.partial" / "out").mkdir(parents=True)
+    (tmp_path / ".test-b13729.partial" / "out" / f"llama-server{SUFFIX}").write_bytes(b"half")
+    build = releases.build(("a.tar.gz", tar_archive(*PROGRAMS)))
+    folder = await engine.install(releases.session, build, tmp_path)
+    assert (folder / f"llama-server{SUFFIX}").read_bytes() == b"server"
+    assert leftovers(tmp_path) == [folder.name]
+
+
+async def test_archive_without_the_programs_is_refused(releases, tmp_path):
+    build = releases.build(("a.tar.gz", tar_archive(PROGRAMS[0])))
+    with pytest.raises(engine.EngineError, match="ggml-rpc-server"):
+        await engine.install(releases.session, build, tmp_path)
+    assert leftovers(tmp_path) == []
