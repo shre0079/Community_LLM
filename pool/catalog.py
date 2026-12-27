@@ -150,8 +150,11 @@ async def fetch_info(session: aiohttp.ClientSession, file: ModelFile, base: str 
 
 
 def sha256_file(path: str | Path) -> str:
+    digest = hashlib.sha256()
     with open(path, "rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 async def _matches(path: Path, file: ModelFile) -> bool:
