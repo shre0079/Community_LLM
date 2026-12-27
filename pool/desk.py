@@ -28,8 +28,8 @@ class ServingLine:
         return not self.leaving and not self.down
 
     def measure(self, timings: dict) -> None:
-        if timings.get("predicted_n", 0) >= 8:
-            new = timings["predicted_per_token_ms"]
+        words, new = timings.get("predicted_n"), timings.get("predicted_per_token_ms")
+        if all(isinstance(n, (int, float)) for n in (words, new)) and words >= 8 and 0 < new < 1e6:
             self.measured_ms = new if self.measured_ms is None else 0.7 * self.measured_ms + 0.3 * new
 
 
