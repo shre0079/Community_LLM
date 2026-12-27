@@ -1,4 +1,5 @@
 """Suggested models, and which file of a model suits this pool."""
+import asyncio
 import os
 import re
 from dataclasses import dataclass
@@ -6,7 +7,11 @@ from urllib.parse import quote
 
 import aiohttp
 
+from pool.gguf import ModelInfo, NeedMore, read_info
+
 HF = "https://huggingface.co"
+FIRST_PREFIX = 2_000_000
+MAX_PREFIX = 64_000_000  # no model header is longer than this
 
 
 @dataclass(frozen=True)
@@ -88,3 +93,37 @@ async def list_files(session: aiohttp.ClientSession, repo: str, base: str = HF) 
         if not url:
             break
     return sorted(files, key=lambda f: (-f.size, f.path))
+
+
+def _url(file: ModelFile, base: str) -> str:
+    return f"{_base(base)}/{file.repo}/resolve/{file.revision}/{quote(file.path)}"
+
+
+async def _read_range(session: aiohttp.ClientSession, url: str, start: int, end: int) -> bytes:
+    """Bytes start to end of a remote file, also from a server that ignores Range."""
+    headers = {"Range": f"bytes={start}-{end - 1}", "Accept-Encoding": "identity"}
+    async with session.get(url, headers=headers) as response:
+        if response.status not in (200, 206):
+            raise ValueError(f"Hugging Face answered {response.status} for {url}")
+        skip = start if response.status == 200 else 0
+        data = bytearray()
+        async for chunk in response.content.iter_chunked(1 << 16):
+            data += chunk
+            if len(data) >= skip + end - start:
+                break
+        return bytes(data[skip : skip + end - start])
+
+
+async def fetch_info(session: aiohttp.ClientSession, file: ModelFile, base: str = HF) -> ModelInfo:
+    """Reads a remote file's header without downloading the model."""
+    url, most = _url(file, base), min(file.size, MAX_PREFIX)
+    data, wanted = bytearray(), FIRST_PREFIX
+    while True:
+        more = await _read_range(session, url, len(data), min(wanted, most))
+        data += more
+        try:
+            return await asyncio.to_thread(read_info, data, file.size)
+        except NeedMore as need:
+            if not more or len(data) >= most:
+                raise ValueError(f"could not read the header of {file.path}") from None
+            wanted = max(need.bytes, 2 * len(data))

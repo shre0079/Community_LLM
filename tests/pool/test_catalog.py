@@ -4,7 +4,9 @@ import aiohttp
 import pytest
 from aiohttp import web
 
-from pool.catalog import SUGGESTED, list_files
+from pool import catalog
+from pool.catalog import SUGGESTED, ModelFile, fetch_info, list_files
+from pool.gguf import read_file
 
 REPO = "someone/Model-GGUF"
 SHA = "a" * 40
@@ -132,3 +134,35 @@ async def test_unknown_or_malformed_repository(hub, session):
     for repo in ("nobody/nothing", "../etc", "a/b?c", "justaname"):
         with pytest.raises(ValueError):
             await list_files(session, repo, hub.base)
+
+
+def remote(hub: Hub, path: str, data: bytes) -> ModelFile:
+    sha = hub.add(path, data)
+    return ModelFile(REPO, SHA, path, len(data), sha, "Q8_0", 8, "Near original")
+
+
+@pytest.fixture(scope="module")
+def tiny(tiny_model):
+    return tiny_model.read_bytes()
+
+
+@pytest.mark.parametrize("ignore_range", [False, True])
+@pytest.mark.parametrize("first", [100, 2_000_000])
+async def test_reads_a_header_without_the_whole_file(hub, session, monkeypatch, tiny_model, tiny, ignore_range, first):
+    monkeypatch.setattr(catalog, "FIRST_PREFIX", first)
+    hub.ignore_range = ignore_range
+    file = remote(hub, "my models/M-Q8_0.gguf", tiny)
+    assert await fetch_info(session, file, hub.base) == read_file(tiny_model)
+    assert all(r and r.startswith("bytes=") for r in hub.ranges)
+    assert len(hub.ranges) == 1 if first > 100 else len(hub.ranges) > 1
+    assert max(int(r.split("-")[1]) for r in hub.ranges) < 3_000_000
+
+
+async def test_header_that_is_too_long_or_damaged_is_refused(hub, session, monkeypatch, tiny):
+    with pytest.raises(ValueError):
+        await fetch_info(session, remote(hub, "junk.gguf", b"not a model" * 100), hub.base)
+    with pytest.raises(ValueError):
+        await fetch_info(session, remote(hub, "cut.gguf", tiny[:5000]), hub.base)
+    monkeypatch.setattr(catalog, "MAX_PREFIX", 4000)
+    with pytest.raises(ValueError):
+        await fetch_info(session, remote(hub, "long.gguf", tiny[:100_000]), hub.base)
