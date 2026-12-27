@@ -81,6 +81,7 @@ class Running:
     forward: tunnel.Forward | None = None
     ready_at: float | None = None
     task: asyncio.Task | None = None
+    misses: dict[str, int] = field(default_factory=dict)  # by helper: times in a row that the lead did not reach it
 
 
 class _Trouble(Exception):
@@ -106,7 +107,6 @@ class Lines:
         self._extra = 0
         self._failures: dict[str, int] = {}
         self._rest_until: dict[str, float] = {}
-        self._silent: dict[tuple[str, str], int] = {}
         self._planned = None  # what the last plan was made from
         self._changed = asyncio.Event()
 
@@ -202,6 +202,8 @@ class Lines:
                     for h, p in zip(helpers, r.plan.placements)
                 ],
             )
+            if missing := next((h for h in helpers if h.id == answer.get("unreachable")), None):
+                raise _Trouble(missing, _unreachable(missing, lead))
             engine, r.forward = await self._open_engine(lead, r.id, answer["key"])
             r.desk = ServingLine(
                 r.id, engine, r.model.ctx, r.plan.ms, trusted=all(s.trusted for s in r.stations), model=r.model.sha256,
@@ -252,15 +254,15 @@ class Lines:
 
     def peers(self, lead: Station, times: dict[str, float | None]) -> None:
         """A lead reports how fast it reaches its helpers, with None for no answer."""
-        for helper_id, ms in times.items():
-            misses = self._silent[lead.id, helper_id] = 0 if ms is not None else self._silent.get((lead.id, helper_id), 0) + 1
-            if misses < 3:
+        for r in list(self.running.values()):
+            if r.stations[-1] is not lead or r.state == "draining":
                 continue
-            self._silent[lead.id, helper_id] = 0
-            for r in list(self.running.values()):
-                helper = next((s for s in r.stations[:-1] if s.id == helper_id), None)
-                if helper and r.stations[-1] is lead and r.state != "draining":
-                    self._blame(r, helper, f"{lead.name} can't reach port {helper.port} on this machine.")
+            for helper in r.stations[:-1]:
+                if helper.id in times:
+                    r.misses[helper.id] = 0 if times[helper.id] is not None else r.misses.get(helper.id, 0) + 1
+                    if r.misses[helper.id] >= 3:
+                        self._blame(r, helper, _unreachable(helper, lead))
+                        break
 
     def _blame(self, r: Running, station: Station, reason: str) -> None:
         if r.ready_at and time.monotonic() - r.ready_at > STEADY:
@@ -300,6 +302,10 @@ class Lines:
 
 def _rough(machine: planner.Machine) -> tuple:
     return machine.id, machine.link, machine.ram_free // ROUND, tuple((d.name, d.free // ROUND) for d in machine.devices)
+
+
+def _unreachable(helper: Station, lead: Station) -> str:
+    return f"{lead.name} can't reach port {helper.port} on this machine. Allow it through its firewall."
 
 
 def _names(r: Running) -> str:
