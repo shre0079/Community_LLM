@@ -3,8 +3,9 @@ import time
 from dataclasses import replace
 from itertools import combinations
 
-from pool.gguf import ModelInfo
+from pool.gguf import ModelInfo, read_file
 from pool.planner import Device, Line, Machine, Placement, Plan, line_bytes, plan, read_ms, token_ms
+from rig import hardware
 
 GB = 10**9
 CTX, SLOTS = 8192, 2
@@ -317,3 +318,38 @@ def test_twelve_machines_are_planned_within_a_second():
     took = time.perf_counter() - started
     print(f"12 machines: {took:.3f} s")
     assert took < 1
+
+
+def pretend(id: str, gb: float, bandwidth: float = 50) -> Machine:
+    """The made-up machines of the end-to-end tests."""
+    spec = hardware(gb, bandwidth)
+    return Machine(
+        id, id, tuple(Device(**d) for d in spec["devices"]), spec["ram_free"], spec["ram_bandwidth"],
+        link=spec["link"], mbps=spec["mbps"], shared=spec["shared"],
+    )
+
+
+def tiny_lines(tiny_model, *machines: Machine) -> list[set[str]]:
+    result = plan(list(machines), read_file(tiny_model), ctx=8192, slots=2)
+    return [set(line.machines) for line in result.lines]
+
+
+def test_tiny_model_chat_memory_is_far_bigger_than_its_weights(tiny_model):
+    info = read_file(tiny_model)
+    assert sum(info.kv_per_token) * 8192 * 2 > 200_000_000  # so two 0.055 GB machines cannot hold it
+    assert tiny_lines(tiny_model, pretend("a", 0.055), pretend("b", 0.055)) == []
+
+
+def test_two_small_machines_hold_the_tiny_model_only_together(tiny_model):
+    assert tiny_lines(tiny_model, pretend("a", 0.3)) == []
+    assert tiny_lines(tiny_model, pretend("a", 0.3), pretend("b", 0.3)) == [{"a", "b"}]
+
+
+def test_tiny_model_on_a_big_and_a_useless_machine(tiny_model):
+    assert tiny_lines(tiny_model, pretend("big", 4), pretend("none", 0.001)) == [{"big"}]
+
+
+def test_tiny_model_gets_a_split_line_and_a_single_one(tiny_model):
+    pool = [pretend("a", 0.3), pretend("b", 0.3), pretend("big", 4, 10), pretend("client", 0.001)]
+    lines = tiny_lines(tiny_model, *pool)
+    assert sorted(lines, key=len) == [{"big"}, {"a", "b"}]
