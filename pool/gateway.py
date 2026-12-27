@@ -191,6 +191,32 @@ class Gateway:
                 if line.leaving and self.desk.elsewhere(line):
                     raise LineLost("the machine is leaving")
 
+    async def tools(self, member_id: str, body: dict) -> AsyncIterator[bytes]:
+        """Requests with tools use llama-server's own format. They can start again, but not continue half-way."""
+        chat = Chat(uuid.uuid4().hex, member_id, {"private": bool(body.get("private"))})
+        self.chats[chat.id] = chat
+        body = {k: v for k, v in body.items() if k not in ("private", "id_slot", "model")}
+        started = False
+        try:
+            while True:
+                seat = await self.desk.take(member_id, [], chat.request["private"])
+                chat.line_id, chat.state = seat.line.id, "writing"
+                try:
+                    async with contextlib.aclosing(seat.line.engine.raw({**body, "id_slot": seat.number})) as chunks:
+                        async for chunk in chunks:
+                            started = True
+                            yield chunk
+                    return
+                except LineLost:
+                    self._doubt(seat.line)
+                    chat.moves += 1
+                    if started or chat.moves > MOVES_LIMIT:
+                        raise LineLost("The machine writing this left. Please ask again.") from None
+                finally:
+                    self.desk.give_back(seat)
+        finally:
+            self.chats.pop(chat.id, None)
+
 
 async def _all_tokens(chat: Chat, engine: EngineClient) -> list[int]:
     """The chat so far, with the IDs llama-server skipped worked out from the text."""
