@@ -49,7 +49,8 @@ class Placement:
 class Line:
     """One whole copy of the model. Layers run in placement order and the lead is last.
 
-    The first `spill` layers are counted in the lead's placement but sit in system memory
+    Two exceptions, both as llama.cpp does it: a lead without a GPU takes the first layers,
+    and the first `spill` layers are counted in the lead's placement but sit in system memory
     (only their experts for a mixture).
     """
 
@@ -107,17 +108,24 @@ def _pack(costs: list[int], rooms: list[int]) -> list[int]:
     return counts
 
 
-def _fill_machine(machine: Machine, costs: list[int], info: ModelInfo, is_lead: bool) -> list[int] | None:
+def _cpu_only(machine: Machine) -> bool:
+    return all(d.kind == "cpu" for d in machine.devices)
+
+
+def _fill_machine(
+    machine: Machine, costs: list[int], info: ModelInfo, is_lead: bool, backwards: bool
+) -> list[int] | None:
     """Layers per device, using no more of the faster devices than needed.
 
-    A lead takes the last layers, and its last device also holds the input and output weights.
+    `backwards` takes the last layers of `costs`, not the first.
+    A lead's last device also holds the input and output weights.
     """
     rooms = [_usable(d, machine.shared, info) for d in machine.devices]
     if is_lead:
         rooms[-1] -= info.input_bytes + info.output_bytes
         if rooms[-1] < 0:
             return None
-    step = -1 if is_lead else 1
+    step = -1 if backwards else 1
     fastest = sorted(range(len(rooms)), key=lambda i: -machine.devices[i].bandwidth)
     for used in range(1, len(rooms) + 1):
         chosen = set(fastest[:used])
@@ -143,17 +151,20 @@ def _priority(machine: Machine, info: ModelInfo) -> tuple:
 def _split(ordered: list[Machine], lead: Machine, costs: list[int], info: ModelInfo) -> dict | None:
     """Layers per machine when `ordered` take as many as they can in turn, or None.
 
-    Helpers fill from the first layer and the lead from the last; everyone gets at least one.
+    Helpers fill from one end and the lead from the other; everyone gets at least one.
     """
+    lead_first = len(ordered) > 1 and _cpu_only(lead)
     low, high, counts = 0, len(costs), {}
     for machine in ordered:
         leads = machine is lead
+        backwards = leads != lead_first
         kept_for_lead = 0 if leads or lead.id in counts else 1
-        share = _fill_machine(machine, costs[low : high - kept_for_lead], info, leads)
+        start, end = (low + kept_for_lead, high) if lead_first else (low, high - kept_for_lead)
+        share = _fill_machine(machine, costs[start:end], info, leads, backwards)
         if share is None or not sum(share):
             return None
         counts[machine.id] = share
-        if leads:
+        if backwards:
             high -= sum(share)
         else:
             low += sum(share)
@@ -175,7 +186,7 @@ def _spilled(machine: Machine, info: ModelInfo, ctx: int, slots: int) -> Line | 
 
     def fill(spill: int) -> list[int] | None:
         left = [c - moved[i] if i < spill else c for i, c in enumerate(costs)]
-        counts = _fill_machine(machine, left, info, is_lead=True)
+        counts = _fill_machine(machine, left, info, is_lead=True, backwards=True)
         return counts if counts is not None and sum(counts) == len(left) else None
 
     if fill(most) is None:
@@ -195,6 +206,8 @@ def _line(group: tuple[Machine, ...], info: ModelInfo, ctx: int, slots: int) -> 
     for lead in ordered:
         if lead.can_lead and (counts := _split(ordered, lead, costs, info)):
             helpers = [(m.id, counts[m.id]) for m in ordered if m is not lead]
+            if _cpu_only(lead):
+                helpers.reverse()  # they filled from the last layer down
             return _build([*helpers, (lead.id, counts[lead.id])], 0, list(group), info)
     if len(group) == 1 and group[0].can_lead and _can_spill(group[0]):
         return _spilled(group[0], info, ctx, slots)
@@ -243,7 +256,10 @@ def _device_ms(line: Line, by_id: dict[str, Machine], info: ModelInfo) -> float:
     """Time all devices together spend reading weights for one token."""
     share = info.experts_used / info.experts if info.experts else 0
     total, start = 0.0, 0
-    for p in line.placements:
+    placements = list(line.placements)
+    if _cpu_only(by_id[line.lead]):
+        placements.insert(0, placements.pop())
+    for p in placements:
         machine = by_id[p.machine]
         for i, (device, count) in enumerate(zip(machine.devices, p.layers)):
             layers = range(start, start + count)

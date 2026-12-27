@@ -243,7 +243,10 @@ def check(result: Plan, machines: list[Machine], info: ModelInfo, ctx: int, slot
         assert not line.spill or (len(group) == 1 and not group[0].shared and group[0].devices[0].kind != "cpu")
         assert sum(line.layers_of(id) for id in line.machines) == info.layers
         at, in_ram = 0, 0
-        for p, m in zip(line.placements, group):
+        laid_out = list(zip(line.placements, group))
+        if all(d.kind == "cpu" for d in group[-1].devices):
+            laid_out.insert(0, laid_out.pop())  # llama.cpp gives a lead without a GPU the first layers
+        for p, m in laid_out:
             assert len(p.layers) == len(m.devices) and sum(p.layers) >= 1
             for i, (d, count) in enumerate(zip(m.devices, p.layers)):
                 need = info.input_bytes + info.output_bytes if m.id == line.lead and i == len(p.layers) - 1 else 0
@@ -353,3 +356,13 @@ def test_tiny_model_gets_a_split_line_and_a_single_one(tiny_model):
     pool = [pretend("a", 0.3), pretend("b", 0.3), pretend("big", 4, 10), pretend("client", 0.001)]
     lines = tiny_lines(tiny_model, *pool)
     assert sorted(lines, key=len) == [{"big"}, {"a", "b"}]
+
+
+def test_a_lead_without_a_gpu_holds_the_first_layers():
+    # The first layers are the big ones: only a plan that knows the CPU lead gets them stays within memory.
+    info = small(layers=4, layer_bytes=(4 * GB, 4 * GB, GB, GB))
+    cpus = [machine("a", 7, 100, kind="cpu", shared=True), machine("b", 14, 50, kind="cpu", shared=True)]
+    result = plan(cpus, info, copies=1)
+    assert result.lines[0].lead == "a" and result.lines[0].machines == ("b", "a")
+    check(result, cpus, info, 32768, 2)
+    assert result.lines[0].layers_of("a") == 1
