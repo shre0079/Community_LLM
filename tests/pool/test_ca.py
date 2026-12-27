@@ -65,3 +65,33 @@ def test_csr_with_another_kind_of_key_is_refused(key):
 def test_junk_is_not_a_csr(junk):
     with pytest.raises(ValueError):
         ca.csr_public_key(junk)
+
+
+def test_authority_is_created_once(tmp_path):
+    first = ca.Authority.load_or_create(tmp_path, "Lab")
+    again = ca.Authority.load_or_create(tmp_path, "Lab")
+    assert first.ca_pem == again.ca_pem == (tmp_path / "ca.pem").read_bytes()
+    certificate = x509.load_pem_x509_certificate(first.ca_pem)
+    assert first.fingerprint == certificate.fingerprint(hashes.SHA256()).hex()
+    assert certificate.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+    assert (certificate.not_valid_after_utc - certificate.not_valid_before_utc).days >= 3650
+
+
+@posix
+def test_authority_key_is_private(tmp_path):
+    ca.Authority.load_or_create(tmp_path, "Lab")
+    assert stat.S_IMODE((tmp_path / "ca.key").stat().st_mode) == 0o600
+
+
+def test_authority_recovers_if_only_the_key_was_written(tmp_path):
+    ca.load_or_create_key(tmp_path / "ca.key")
+    assert ca.Authority.load_or_create(tmp_path, "Lab").ca_pem
+
+
+def test_authority_refuses_to_pair_a_certificate_with_another_key(tmp_path):
+    ca.Authority.load_or_create(tmp_path, "Lab")
+    (tmp_path / "ca.key").unlink()
+    with pytest.raises(ValueError):
+        ca.Authority.load_or_create(tmp_path, "Lab")
+    with pytest.raises(ValueError):
+        ca.Authority.load_or_create(tmp_path, "Lab")

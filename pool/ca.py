@@ -1,4 +1,5 @@
 """The pool's certificate authority: keys, certificates, TLS settings and pairing codes."""
+import datetime
 import os
 import tempfile
 from pathlib import Path
@@ -6,6 +7,10 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+CLOCK_SLACK = datetime.timedelta(minutes=5)
+CA_LIFETIME = datetime.timedelta(days=3653)
 
 
 def write_private(path: Path, data: bytes) -> None:
@@ -67,3 +72,56 @@ def _csr_key(csr_pem: bytes) -> ec.EllipticCurvePublicKey:
 def csr_public_key(csr_pem: bytes) -> bytes:
     """The key a request asks to have certified, after checking the request is signed with it."""
     return _der(_csr_key(csr_pem))
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _name(common_name: str) -> x509.Name:
+    return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name[:64] or "pool")])
+
+
+def _usage(**allowed: bool) -> x509.KeyUsage:
+    names = ("digital_signature", "content_commitment", "key_encipherment", "data_encipherment",
+             "key_agreement", "key_cert_sign", "crl_sign", "encipher_only", "decipher_only")
+    return x509.KeyUsage(**{n: allowed.get(n, False) for n in names})
+
+
+def _self_signed(key: ec.EllipticCurvePrivateKey, name: str) -> bytes:
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(_name(name))
+        .issuer_name(_name(name))
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(_now() - CLOCK_SLACK)
+        .not_valid_after(_now() + CA_LIFETIME)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(_usage(key_cert_sign=True, crl_sign=True), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    return certificate.public_bytes(serialization.Encoding.PEM)
+
+
+class Authority:
+    """Signs the certificates of one pool."""
+
+    def __init__(self, key: ec.EllipticCurvePrivateKey, ca_pem: bytes):
+        self._key = key
+        self._certificate = x509.load_pem_x509_certificate(ca_pem)
+        if _der(self._certificate.public_key()) != public_bytes(key):
+            raise ValueError("ca.key does not belong to ca.pem")
+        self.ca_pem = ca_pem
+        self.fingerprint = self._certificate.fingerprint(hashes.SHA256()).hex()
+
+    @classmethod
+    def load_or_create(cls, dir: Path, name: str) -> "Authority":
+        key_path, certificate_path = Path(dir) / "ca.key", Path(dir) / "ca.pem"
+        if certificate_path.exists() and not key_path.exists():
+            raise ValueError(f"{key_path} is missing; restore it from a backup")
+        key = load_or_create_key(key_path)
+        if not certificate_path.exists():
+            write_private(certificate_path, _self_signed(key, name))
+        return cls(key, certificate_path.read_bytes())
