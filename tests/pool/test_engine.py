@@ -511,7 +511,7 @@ def test_lead_args_with_two_helpers():
     assert "-ot" not in o and "--n-cpu-moe" not in o
     assert (o["-m"], o["--host"], o["--port"]) == ("m.gguf", "127.0.0.1", "1234")
     assert (o["-c"], o["-np"], o["-fit"], o["--slot-save-path"]) == ("8192", "2", "off", "slots")
-    assert (o["-cram"], o["-b"], o["-ub"]) == ("0", "2048", "1024")
+    assert (o["-cram"], o["-b"], o["-ub"]) == ("0", "1024", "1024")
     assert {"--no-ui", "--offline", "--no-context-shift"} <= set(o)
 
 

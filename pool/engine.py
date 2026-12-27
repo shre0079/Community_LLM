@@ -588,10 +588,12 @@ def lead_args(
     if sum(sum(p.layers) for p in line.placements) != info.layers:
         raise ValueError("The line's layers do not add up to the model's.")
 
+    # While one chat is being read, the others get a word after each batch, so a batch must not take long.
+    batch = "512" if on_cpu else "1024"
     args = ["-m", str(model_path), "--host", "127.0.0.1", "--port", str(port), "-c", str(ctx * slots), "-np", str(slots),
             "-fit", "off", "--no-ui", "--offline", "--no-context-shift", "--slot-save-path", str(slot_dir),
             "-cram", "0",  # its store of old prompts takes memory the plan does not know of, and mixes up members
-            "-b", "2048", "-ub", "512" if on_cpu else "1024"]
+            "-b", batch, "-ub", batch]
     if rpc_ports:
         args += ["--rpc", ",".join(f"127.0.0.1:{p}" for p in rpc_ports)]  # must come before -dev
     devices = [f"RPC{i}" for i in range(sum(helper_device_counts))]
