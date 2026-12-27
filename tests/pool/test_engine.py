@@ -307,3 +307,39 @@ def test_children_do_not_get_our_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
     env = engine._environment(tmp_path, {"A": "b"})
     assert "MY_SECRET" not in env and env["CUDA_VISIBLE_DEVICES"] == "1" and env["A"] == "b"
+
+
+def gone(pid: int) -> bool:
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+async def until(check, timeout: float = 10) -> None:
+    end = time.monotonic() + timeout
+    while not check():
+        assert time.monotonic() < end, "gave up waiting"
+        await asyncio.sleep(0.05)
+
+
+async def test_children_die_when_their_parent_is_killed(tmp_path):
+    script = f"""
+import asyncio, os, sys
+from pool import engine
+async def main():
+    child = engine._Child([sys.executable, "-c", "import time; time.sleep(60)"], dict(os.environ), r"{tmp_path / 'c.log'}")
+    await child.start()
+    print(child.pid, flush=True)
+    await asyncio.sleep(60)
+asyncio.run(main())
+"""
+    parent = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True, cwd=ROOT)
+    try:
+        pid = int(parent.stdout.readline())
+        assert not gone(pid)
+        parent.kill()
+        parent.wait()
+        await until(lambda: gone(pid))
+    finally:
+        parent.kill()

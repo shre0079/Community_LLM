@@ -1,10 +1,12 @@
 """Fetches the pinned llama.cpp build and runs it."""
 import asyncio
+import ctypes
 import hashlib
 import os
 import posixpath
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -260,8 +262,18 @@ async def list_devices(bin_dir: Path) -> list[tuple[str, str, int, int]]:
     return parse_devices(out.decode(errors="replace"))
 
 
+_libc = ctypes.CDLL(None, use_errno=True) if sys.platform == "linux" else None
+
+
+def _die_with_parent(parent: int) -> None:
+    """Runs in a new Linux child before it becomes the engine."""
+    _libc.prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    if os.getppid() != parent:
+        os._exit(1)
+
+
 class _Child:
-    """A program with its output kept in a capped log."""
+    """A program that dies with us, with its output kept in a capped log."""
 
     def __init__(self, argv: list[str], env: dict[str, str], log: Path, cap: int = LOG_CAP):
         self.argv, self.env, self.log, self.cap = argv, env, Path(log), cap
@@ -279,7 +291,10 @@ class _Child:
 
     async def start(self) -> None:
         options = {}
-        if os.name == "nt":
+        if sys.platform == "linux":
+            parent = os.getpid()
+            options["preexec_fn"] = lambda: _die_with_parent(parent)
+        elif os.name == "nt":
             options["creationflags"] = subprocess.CREATE_NO_WINDOW
         self.log.parent.mkdir(parents=True, exist_ok=True)
         try:
