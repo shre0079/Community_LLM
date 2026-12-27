@@ -1,4 +1,5 @@
 import base64
+import datetime
 import os
 import stat
 
@@ -6,7 +7,8 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from cryptography.hazmat.primitives.serialization import Encoding
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from pool import ca
 
@@ -95,3 +97,54 @@ def test_authority_refuses_to_pair_a_certificate_with_another_key(tmp_path):
         ca.Authority.load_or_create(tmp_path, "Lab")
     with pytest.raises(ValueError):
         ca.Authority.load_or_create(tmp_path, "Lab")
+
+
+@pytest.fixture
+def authority(tmp_path):
+    return ca.Authority.load_or_create(tmp_path / "authority", "Lab")
+
+
+def names_in(pem: bytes) -> list[str]:
+    san = x509.load_pem_x509_certificate(pem).extensions.get_extension_for_class(x509.SubjectAlternativeName)
+    return [n.value for n in san.value]
+
+
+def test_issued_certificate_names_the_member_and_cannot_sign(authority):
+    key = ca.new_key()
+    pem = authority.issue(ca.make_csr(key), "abc123")
+    certificate = x509.load_pem_x509_certificate(pem)
+    assert names_in(pem) == ["pool:abc123"]
+    assert ca.public_bytes(key) == certificate.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    assert not certificate.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+    usage = certificate.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    assert set(usage) == {ExtendedKeyUsageOID.CLIENT_AUTH, ExtendedKeyUsageOID.SERVER_AUTH}
+    assert certificate.not_valid_before_utc < datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=4)
+    certificate.verify_directly_issued_by(x509.load_pem_x509_certificate(authority.ca_pem))
+
+
+def test_request_cannot_choose_its_identity(authority):
+    greedy = (
+        x509.CertificateSigningRequestBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "manager")]))
+        .add_extension(x509.SubjectAlternativeName([x509.UniformResourceIdentifier("pool:manager")]), False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
+        .sign(ca.new_key(), hashes.SHA256())
+        .public_bytes(Encoding.PEM)
+    )
+    pem = authority.issue(greedy, "abc123")
+    certificate = x509.load_pem_x509_certificate(pem)
+    assert names_in(pem) == ["pool:abc123"]
+    assert certificate.subject.rfc4514_string() == "CN=abc123"
+    assert not certificate.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+
+
+@pytest.mark.parametrize("member_id", ["", "a b", "a\n", "x" * 65])
+def test_odd_member_ids_are_refused(authority, member_id):
+    with pytest.raises(ValueError):
+        authority.issue(ca.make_csr(ca.new_key()), member_id)
+
+
+def test_expires_in(authority):
+    csr = ca.make_csr(ca.new_key())
+    assert 24 * 3600 - 60 < ca.expires_in(authority.issue(csr, "a")) <= 24 * 3600
+    assert ca.expires_in(authority.issue(csr, "a", hours=-0.05)) < 0

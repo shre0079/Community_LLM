@@ -1,16 +1,18 @@
 """The pool's certificate authority: keys, certificates, TLS settings and pairing codes."""
 import datetime
 import os
+import re
 import tempfile
 from pathlib import Path
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 CLOCK_SLACK = datetime.timedelta(minutes=5)
 CA_LIFETIME = datetime.timedelta(days=3653)
+MANAGER_ID = "manager"
 
 
 def write_private(path: Path, data: bytes) -> None:
@@ -125,3 +127,33 @@ class Authority:
         if not certificate_path.exists():
             write_private(certificate_path, _self_signed(key, name))
         return cls(key, certificate_path.read_bytes())
+
+    def issue(self, csr_pem: bytes, member_id: str, hours: float = 24) -> bytes:
+        """Certifies the request's key as member_id. Nothing else in the request is used."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", member_id):
+            raise ValueError("bad member id")
+        key = _csr_key(csr_pem)
+        certificate = (
+            x509.CertificateBuilder()
+            .subject_name(_name(member_id))
+            .issuer_name(self._certificate.subject)
+            .public_key(key)
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(_now() - CLOCK_SLACK)
+            .not_valid_after(_now() + datetime.timedelta(hours=hours))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(_usage(digital_signature=True), critical=True)
+            .add_extension(
+                x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH, ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
+            )
+            .add_extension(x509.SubjectAlternativeName([x509.UniformResourceIdentifier(f"pool:{member_id}")]), critical=False)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(self._key.public_key()), critical=False)
+            .sign(self._key, hashes.SHA256())
+        )
+        return certificate.public_bytes(serialization.Encoding.PEM)
+
+
+def expires_in(cert_pem: bytes) -> float:
+    """Seconds until a certificate stops being valid; negative once it has."""
+    return (x509.load_pem_x509_certificate(cert_pem).not_valid_after_utc - _now()).total_seconds()
