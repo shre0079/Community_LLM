@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -131,3 +132,41 @@ def test_to_machine():
     hw = computer(("NVIDIA GeForce RTX 3060", "cuda", 12288))
     machine = hw.to_machine("abc", "Asha's laptop", 0.7)
     assert machine == Machine("abc", "Asha's laptop", tuple(hw.devices), hw.ram_free, 50, "wired", 0.7, 1000, True, False)
+
+
+def test_parse_nvidia_smi():
+    text = "NVIDIA GeForce RTX 5090, 32607, 31000, 580.95.05\nNVIDIA GeForce RTX 3060, 12288, [N/A], 580.95.05\n"
+    assert hardware.parse_nvidia_smi(text) == [
+        ("NVIDIA GeForce RTX 5090", 32607 << 20, 31000 << 20, 580.95),
+        ("NVIDIA GeForce RTX 3060", 12288 << 20, None, 580.95),
+    ]
+
+
+@pytest.mark.parametrize("text", ["", "NVIDIA-SMI has failed because it couldn't talk to the NVIDIA driver.\n"])
+def test_parse_nvidia_smi_without_a_working_driver(text):
+    assert hardware.parse_nvidia_smi(text) == []
+
+
+def fake_program(monkeypatch, outputs: dict[str, str | None]):
+    """Makes hardware._run answer from a table keyed by program name."""
+    asked = []
+
+    def run(*argv, timeout=10):
+        asked.append(argv)
+        return outputs.get(Path(argv[0]).name)
+
+    monkeypatch.setattr(hardware, "_run", run)
+    return asked
+
+
+@pytest.mark.parametrize(
+    "output, version",
+    [("NVIDIA GeForce RTX 3060, 12288, 100, 591.44\n", 591.44), (None, None), ("garbage", None)],
+)
+def test_nvidia_driver(monkeypatch, output, version):
+    fake_program(monkeypatch, {"nvidia-smi": output})
+    assert hardware.nvidia_driver() == version
+
+
+def test_running_a_missing_program_gives_nothing():
+    assert hardware._run("no-such-program-anywhere") is None

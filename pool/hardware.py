@@ -2,6 +2,7 @@
 import json
 import math
 import re
+import subprocess
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -142,3 +143,39 @@ class Hardware:
 def load_override(path: Path) -> Hardware:
     """Hardware read from a JSON file instead of looked up."""
     return Hardware.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def _run(*argv: str, timeout: float = 10) -> str | None:
+    """A program's output, or None if it is missing or fails."""
+    try:
+        done = subprocess.run(
+            argv, capture_output=True, text=True, errors="replace", timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def parse_nvidia_smi(text: str) -> list[tuple[str, int, int | None, float]]:
+    """(name, total bytes, free bytes, driver) per card, from _NVIDIA_QUERY."""
+    cards = []
+    for line in text.splitlines():
+        found = re.match(r"(.+?), (\d+), (\d+|\[[^\]]*\]), (\d+\.\d+)", line.strip())
+        if found:
+            name, total, free, driver = found.groups()
+            cards.append((name, int(total) << 20, int(free) << 20 if free.isdigit() else None, float(driver)))
+    return cards
+
+
+_NVIDIA_QUERY = ("--query-gpu=name,memory.total,memory.free,driver_version", "--format=csv,noheader,nounits")
+
+
+def _nvidia_cards() -> list[tuple[str, int, int | None, float]]:
+    return parse_nvidia_smi(_run("nvidia-smi", *_NVIDIA_QUERY) or "")
+
+
+def nvidia_driver() -> float | None:
+    """The NVIDIA driver's version, or None without a working one."""
+    cards = _nvidia_cards()
+    return cards[0][3] if cards else None
