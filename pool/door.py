@@ -49,7 +49,8 @@ class Door:
     def __init__(self, manager: "Manager"):
         self.m = manager
         self._joins, self._renewals = Rate(10), Rate(180)
-        self._replies: dict[str, asyncio.Task] = {}
+        self._replies: dict[str, asyncio.Task] = {}  # by chat
+        self._work: dict[str, set[asyncio.Task]] = defaultdict(set)  # everything being sent, by machine
         self._sockets: dict[str, web.WebSocketResponse] = {}
         self.app = web.Application(client_max_size=20_000_000, middlewares=[screen.explain])
         self.app.add_routes([
@@ -97,6 +98,19 @@ class Door:
         if not member or member.status != "accepted":
             raise Problem("The manager has not accepted this machine.", 403)
         return member
+
+    @contextlib.contextmanager
+    def _working(self, request: web.Request, limit: int | None = CHATS_AT_ONCE):
+        """Counts a request against the machine's limit, and lets drop() end it."""
+        member = self._accepted(request)  # again: it may have been removed while its request came in
+        tasks, me = self._work[member.id], asyncio.current_task()
+        if limit is not None and len(tasks) >= limit:
+            raise Problem("This computer has too many chats open at once.", 429)
+        tasks.add(me)
+        try:
+            yield member
+        finally:
+            tasks.discard(me)
 
     async def connect(self, request: web.Request) -> web.WebSocketResponse:
         """A machine stays connected here for as long as it takes part."""
@@ -168,9 +182,8 @@ class Door:
 
     async def drop(self, member_id: str) -> None:
         """Cuts off a removed machine: its link, and any reply it is receiving."""
-        for chat in list(self.m.gateway.chats.values()):
-            if chat.member_id == member_id and (task := self._replies.get(chat.id)):
-                task.cancel()
+        for task in self._work.pop(member_id, ()):
+            task.cancel()
         if ws := self._sockets.get(member_id):
             await ws.close()
 
@@ -182,11 +195,10 @@ class Door:
         return web.FileResponse(model.path, chunk_size=1 << 20)
 
     async def chat(self, request: web.Request) -> web.StreamResponse:
-        member = self._accepted(request)
-        if sum(c.member_id == member.id for c in self.m.gateway.chats.values()) >= CHATS_AT_ONCE:
-            raise Problem("This computer has too many chats open at once.", 429)
+        self._accepted(request)
         body = await read_json(request)
-        return await self._send(request, self._events(self.m.gateway.start(member.id, body), 0))
+        with self._working(request) as member:
+            return await self._send(request, self._events(self.m.gateway.start(member.id, body), 0))
 
     async def resume(self, request: web.Request) -> web.StreamResponse:
         """Goes on with a reply whose connection broke. `seen` is how many characters arrived."""
@@ -199,7 +211,8 @@ class Door:
         if chat and chat.member_id == member.id and (task := self._replies.get(id)):
             task.cancel()
             await asyncio.wait([task])
-        return await self._send(request, self._events(self._found(member.id, id), seen))
+        with self._working(request):
+            return await self._send(request, self._events(self._found(member.id, id), seen))
 
     async def _found(self, member_id: str, chat_id: str) -> Chat:
         chat = await self.m.gateway.resume(member_id, chat_id)
@@ -256,8 +269,12 @@ class Door:
 
     async def tools(self, request: web.Request) -> web.StreamResponse:
         """Requests with tools go through in llama-server's own format."""
-        member = self._accepted(request)
+        self._accepted(request)
         body = await read_json(request)
+        with self._working(request) as member:
+            return await self._send_raw(request, member, body)
+
+    async def _send_raw(self, request: web.Request, member: Member, body: dict) -> web.StreamResponse:
         kind = "text/event-stream" if body.get("stream") else "application/json"
         answer = web.StreamResponse(headers={"Content-Type": kind, "Cache-Control": "no-store"})
         try:
