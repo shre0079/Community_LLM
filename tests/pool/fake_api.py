@@ -49,6 +49,27 @@ def line(id: int, *stages: tuple[str, str, int], **changes) -> dict:
                        for i, (m, n, layers) in enumerate(stages)]}
 
 
+SUGGESTED = [
+    {"repo": "bartowski/Qwen_Qwen3.6-35B-A3B-GGUF", "name": "Qwen3.6 35B-A3B", "kind": "mixture",
+     "note": "Fast for its size. A good first choice."},
+    {"repo": "bartowski/Qwen_Qwen3.5-9B-GGUF", "name": "Qwen3.5 9B", "kind": "dense",
+     "note": "Small enough for one machine."}]
+
+
+def model_file(quant: str, quality: str, size: float, copies: int, speed: int | None, **changes) -> dict:
+    return {"path": f"Qwen3.6-35B-A3B-{quant}.gguf", "quant": quant, "quality": quality, "size_gb": size,
+            "need_gb": round(size + 1.2, 1), "copies": copies, "tokens_per_s": speed,
+            "machines": ["Asha's laptop", "Ben's PC"] if copies else [], "recommended": False,
+            "fastest": False, "warning": None, **changes}
+
+
+FILES = [
+    model_file("Q8_0", "Near original", 37.8, 0, None, warning="Too big for this pool"),
+    model_file("Q6_K", "Excellent", 31.0, 1, 19, warning="Only one copy fits: chats pause if a machine leaves"),
+    model_file("Q4_K_M", "Good", 22.3, 2, 33, recommended=True),
+    model_file("IQ4_XS", "Good", 19.7, 2, 37, fastest=True)]
+
+
 class Fake:
     """One fake app. Change `state` at any time; `posts` records every POST it got."""
 
@@ -143,6 +164,21 @@ class Fake:
 class Manager(Fake):
     def __init__(self) -> None:
         super().__init__("manager")
+        self.repos = {item["repo"]: copy.deepcopy(FILES) for item in SUGGESTED}
+        self.file_queries: list[dict] = []
+
+    def routes(self) -> list:
+        return [web.get("/api/suggested", self.suggested), web.get("/api/files", self.files)]
+
+    async def suggested(self, request: web.Request) -> web.Response:
+        return web.json_response(SUGGESTED)
+
+    async def files(self, request: web.Request) -> web.Response:
+        repo = request.query["repo"]
+        self.file_queries.append(dict(request.query))
+        if repo not in self.repos:
+            return web.json_response({"error": "No such model on Hugging Face"}, status=404)
+        return web.json_response({"repo": repo, "files": self.repos[repo]})
 
     async def act(self, request: web.Request, path: str, body: dict) -> web.StreamResponse:
         state = self.state

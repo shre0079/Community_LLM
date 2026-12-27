@@ -218,3 +218,37 @@ def test_stopping_the_model_asks_first_inside_the_page(page, manager):
     page.get_by_role("button", name="Stop it").click()
     expect(page.locator("#current")).to_contain_text("No model chosen yet")
     assert manager.called("/api/stop") == [{}]
+
+REPO = "bartowski/Qwen_Qwen3.6-35B-A3B-GGUF"
+
+
+def test_picker_lists_files_with_what_they_need_and_marks(page, manager):
+    open_manager(page, manager)
+    page.get_by_role("button", name=re.compile("Qwen3.6 35B-A3B")).click()
+    rows = page.locator("#files tr")
+    expect(rows).to_have_count(4)
+    best = rows.filter(has_text="Q4_K_M")
+    for text in ("Recommended", "Good", "22.3 GB", "23.5 GB", "about 33 tokens a second", "Asha's laptop"):
+        expect(best).to_contain_text(text)
+    expect(best.get_by_role("radio")).to_be_checked()
+    expect(rows.filter(has_text="IQ4_XS")).to_contain_text("Fastest")
+    expect(rows.filter(has_text="Q6_K")).to_contain_text("Only one copy fits")
+    expect(rows.filter(has_text="Q8_0")).to_contain_text("Doesn't fit")
+    expect(rows.filter(has_text="Q8_0").get_by_role("radio")).to_be_disabled()
+
+
+def test_picker_takes_any_repo_and_reads_again_for_a_new_chat_length(page, manager):
+    page.allowed_errors.append("404")
+    manager.repos["someone/Other-GGUF"] = manager.repos[REPO][2:]
+    open_manager(page, manager)
+    page.get_by_label("Or any model").fill("https://huggingface.co/someone/Other-GGUF")
+    page.get_by_role("button", name="Show files").click()
+    expect(page.locator("#files tr")).to_have_count(2)
+    page.get_by_label("Chat length").select_option("65536")
+    expect(page.locator("#files tr")).to_have_count(2)
+    page.wait_for_timeout(100)
+    assert [q["ctx"] for q in manager.file_queries] == ["32768", "65536"]
+    page.get_by_label("Or any model").fill("nobody/nothing")
+    page.get_by_label("Or any model").press("Enter")
+    expect(page.locator("#files-note")).to_have_text("No such model on Hugging Face")
+    expect(page.locator("#files-table")).to_be_hidden()
