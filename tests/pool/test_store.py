@@ -164,13 +164,13 @@ def test_settings(db):
 
 def test_a_chat_is_saved_piece_by_piece(db):
     db.chat_start("c1", "abc", [1, 2, 300000])
-    assert db.chat("c1") == store.ChatRecord("c1", "abc", [1, 2, 300000], [], None)
+    assert db.chat("c1") == store.ChatRecord("c1", "abc", [1, 2, 300000], [], None, {})
     db.chat_append("c1", [5], "Hi")
     db.chat_append("c1", [], "नमस्ते 👋")
     db.chat_append("c1", [6, 7], "")
     db.chat_finish("c1", "stop")
     assert db.chat("c1") == store.ChatRecord(
-        "c1", "abc", [1, 2, 300000], [([5], "Hi"), ([], "नमस्ते 👋"), ([6, 7], "")], "stop"
+        "c1", "abc", [1, 2, 300000], [([5], "Hi"), ([], "नमस्ते 👋"), ([6, 7], "")], "stop", {}
     )
     assert db.chat("c2") is None
 
