@@ -129,8 +129,8 @@ td:first-child{display:block}td:first-child::before{content:none}}
 <h3 style="margin:22px 0 10px">Choose a model</h3>
 <div class="cards" id="suggested" role="group" aria-label="Suggested models"></div>
 <form id="find" style="margin-top:14px">
-<label class="field" for="repo">Or any model: a Hugging Face GGUF repo (owner/name)</label>
-<div class="row"><input id="repo" autocomplete="off" spellcheck="false" placeholder="owner/name-GGUF"><button>Show files</button></div>
+<label class="field" for="repo">Or any model: a Hugging Face GGUF repo (owner/name), or the full path of a .gguf file on this computer</label>
+<div class="row"><input id="repo" autocomplete="off" spellcheck="false" placeholder="owner/name-GGUF"><button>Find</button></div>
 </form>
 <div class="row" style="margin-top:14px">
 <label class="field">Chat length<select id="ctx"><option value="8192">8k tokens</option><option value="16384">16k tokens</option><option value="32768" selected>32k tokens</option><option value="65536">64k tokens</option></select></label>
@@ -537,10 +537,22 @@ async function showFiles(repo) {
     if (asked === picker.asked && !(error instanceof Locked)) setText($("files-note"), error.message);
   }
 }
+function useFile(path) {
+  picker.asked++;
+  picker.repo = "";
+  picker.local = true;
+  for (const button of $("suggested").children) button.setAttribute("aria-pressed", "false");
+  $("files-table").hidden = true;
+  setText($("files-note"), "A file on this computer. It is checked when you start it.");
+  offer(path, path);
+}
 $("find").addEventListener("submit", event => {
   event.preventDefault();
   const typed = $("repo").value.trim().replace(/^https:\/\/huggingface\.co\//, "").replace(/\/$/, "");
-  if (typed) showFiles(typed);
+  if (!typed) return;
+  if (/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(typed)) return useFile(typed);
+  if (/\.gguf$/i.test(typed)) return setText($("files-note"), "Give the full path of the file, starting from the top folder or drive.");
+  showFiles(typed);
 });
 $("ctx").addEventListener("change", () => { if (picker.repo) showFiles(picker.repo); });
 // start

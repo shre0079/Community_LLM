@@ -242,7 +242,7 @@ def test_picker_takes_any_repo_and_reads_again_for_a_new_chat_length(page, manag
     manager.repos["someone/Other-GGUF"] = manager.repos[REPO][2:]
     open_manager(page, manager)
     page.get_by_label("Or any model").fill("https://huggingface.co/someone/Other-GGUF")
-    page.get_by_role("button", name="Show files").click()
+    page.get_by_role("button", name="Find").click()
     expect(page.locator("#files tr")).to_have_count(2)
     page.get_by_label("Chat length").select_option("65536")
     expect(page.locator("#files tr")).to_have_count(2)
@@ -280,3 +280,13 @@ def test_changing_a_running_model_asks_first(page, manager):
     expect(page.locator("#current")).to_contain_text("Downloading")
     expect(page.locator("#replace")).to_be_hidden()
     assert len(manager.called("/api/model")) == 1
+
+
+@pytest.mark.parametrize("path", ["/home/asha/models/mine.gguf", "D:\\models\\mine.gguf"])
+def test_a_file_on_this_computer_can_be_used(page, manager, path):
+    open_manager(page, manager)
+    page.get_by_label("Or any model").fill(path)
+    page.get_by_role("button", name="Find").click()
+    page.get_by_role("button", name="Use this model").click()
+    expect(page.locator("#current")).to_contain_text("Downloading")
+    assert manager.called("/api/model") == [{"local": path, "ctx": 32768, "slots": 2}]
