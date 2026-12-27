@@ -136,7 +136,7 @@ class Manager:
             if running and station in running.stations:
                 running.progress = min(1.0, max(0.0, float(details["value"])))
         elif news == "peers":
-            self.lines.peers(station, details["times"])
+            self.lines.peers(station, dict(details["times"]))
 
     async def decide(self, member_id: str, status: str) -> None:
         """Accepts, refuses or removes a machine."""
@@ -173,7 +173,10 @@ class Manager:
                 news = {"name": self.name, "role": role, "line": line, "ready": ready, "model": short}
                 if self._told.get(station) != news:
                     self._told[station] = news
-                    await station.link.tell("pool", **news)
+                    try:
+                        await asyncio.wait_for(station.link.tell("pool", **news), 2)
+                    except asyncio.TimeoutError:  # it takes nothing in any more
+                        asyncio.create_task(station.link.close())
             await asyncio.sleep(0.5)
 
     def role_of(self, member_id: str) -> tuple[str | None, int | None]:
