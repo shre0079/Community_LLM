@@ -177,3 +177,38 @@ async def ping(ctx: ssl.SSLContext, host: str, port: int, member_id: str, count:
         raise ConnectionError(f"{member_id} stopped answering") from e
     finally:
         writer.close()
+
+
+class Forward:
+    """A 127.0.0.1 port whose connections are carried to a service on another machine."""
+
+    def __init__(self, ctx: ssl.SSLContext, host: str, port: int, member_id: str, service: str):
+        self._target = (ctx, host, port, member_id, service)
+        self._server: asyncio.Server | None = None
+        self._live: dict[asyncio.Task, list[asyncio.StreamWriter]] = {}
+
+    async def start(self) -> int:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0, limit=CHUNK)
+        return self._server.sockets[0].getsockname()[1]
+
+    async def close(self) -> None:
+        if self._server:
+            self._server.close()
+        await _stop(self._live)
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        writers = self._live[task] = [writer]
+        try:
+            if not self._server.is_serving():
+                return
+            _no_delay(writer)
+            remote = await open_service(*self._target)
+            writers.append(remote[1])
+            await _join((reader, writer), remote)
+        except OSError:
+            pass
+        finally:
+            del self._live[task]
+            for each in writers:
+                each.close()

@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import os
 import socket
 import ssl
 
@@ -224,3 +225,96 @@ async def test_ping_needs_permission(pool):
     async with peer(pool, {}) as (_, port):
         with pytest.raises(tunnel.PeerRefused):
             await tunnel.ping(pool.client_ctx(), "127.0.0.1", port, "box")
+
+
+@contextlib.asynccontextmanager
+async def forwarded(pool, handler, allowed=("abc",)):
+    """A local port that leads, through the encrypted link, to a service running handler."""
+    async with listening(handler) as address, peer(pool, {"svc": address}, allowed) as (server, port):
+        forward = tunnel.Forward(pool.client_ctx(), "127.0.0.1", port, "box", "svc")
+        local = await forward.start()
+        try:
+            yield server, forward, local
+        finally:
+            await forward.close()
+
+
+async def send(writer, data):
+    writer.write(data)
+    await writer.drain()
+
+
+async def test_forward_carries_large_transfers_both_ways_at_once(pool):
+    data = os.urandom(50_000_000)
+    async with forwarded(pool, echo) as (_, _, port):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        _, back = await asyncio.wait_for(asyncio.gather(send(writer, data), reader.readexactly(len(data))), 15)
+        assert back == data
+        writer.close()
+
+
+async def test_nothing_is_lost_when_the_service_closes_after_sending(pool):
+    data = os.urandom(20_000_000)
+
+    async def give(reader, writer):
+        writer.write(data)
+        writer.close()
+
+    async with forwarded(pool, give) as (_, _, port):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        assert await asyncio.wait_for(reader.read(), 15) == data
+        writer.close()
+
+
+async def test_nothing_is_lost_when_the_caller_closes_after_sending(pool):
+    data = os.urandom(20_000_000)
+    got = asyncio.get_running_loop().create_future()
+
+    async def take(reader, writer):
+        got.set_result(await reader.read())
+
+    async with forwarded(pool, take) as (_, _, port):
+        _, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(data)
+        writer.close()
+        assert await asyncio.wait_for(got, 15) == data
+
+
+async def test_many_connections_at_once(pool):
+    async def once(port, number):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        data = number.to_bytes(4, "big") * 5000
+        _, back = await asyncio.gather(send(writer, data), reader.readexactly(len(data)))
+        writer.close()
+        return back == data
+
+    async with forwarded(pool, echo) as (_, _, port):
+        assert all(await asyncio.wait_for(asyncio.gather(*(once(port, n) for n in range(150))), 15))
+
+
+@pytest.mark.parametrize("allowed", [(), ("abc",)])
+async def test_forward_closes_the_local_connection_when_it_cannot_get_through(pool, allowed):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        nobody = s.getsockname()
+    async with peer(pool, {"svc": nobody}, allowed) as (_, port):
+        forward = tunnel.Forward(pool.client_ctx(), "127.0.0.1", port, "box", "svc")
+        reader, writer = await asyncio.open_connection("127.0.0.1", await forward.start())
+        assert await closed(reader)
+        writer.close()
+        await forward.close()
+    reader, writer = await asyncio.open_connection("127.0.0.1", await forward.start())
+    assert await closed(reader)
+    writer.close()
+    await forward.close()
+
+
+async def test_closing_a_forward_ends_its_connections_and_port(pool):
+    async with forwarded(pool, echo) as (_, forward, port):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        await send(writer, b"x")
+        await reader.readexactly(1)
+        await forward.close()
+        assert await closed(reader)
+        with pytest.raises(ConnectionError):
+            await asyncio.open_connection("127.0.0.1", port)
