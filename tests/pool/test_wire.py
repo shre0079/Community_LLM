@@ -73,3 +73,16 @@ async def test_a_lost_connection_ends_the_wait(ends):
     with pytest.raises(LinkClosed):
         await here.ask("double", x=1)
     await here.tell("status")
+
+
+async def test_a_connection_that_breaks_ends_quietly():
+    class Broken:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise ConnectionResetError("Cannot write to closing transport")
+
+    link = Link(Broken(), {}, print)
+    await link.run()
+    assert link.closed

@@ -53,6 +53,8 @@ class Link:
             async for message in self._ws:
                 if message.type == aiohttp.WSMsgType.TEXT:
                     self._take(json.loads(message.data))
+        except (ConnectionError, aiohttp.ClientError) as e:  # for example a pong that cannot be sent any more
+            log.info("the connection broke: %s", e)
         finally:
             self.closed = True
             for answer in self._answers.values():
