@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from fake_api import TOKEN, Manager, line, member, model, pending
+from fake_api import TOKEN, Manager, line, member, model_state, pending
 
 sync_api = pytest.importorskip("playwright.sync_api")
 expect = sync_api.expect
@@ -195,20 +195,20 @@ def test_model_download_and_loading_progress_then_ready_or_failed(page, manager)
     open_manager(page, manager)
     current = page.locator("#current")
     expect(current).to_contain_text("No model chosen yet")
-    manager.state["model"] = model(state="downloading", progress=0.4)
+    manager.state["model"] = model_state(state="downloading", progress=0.4)
     expect(current).to_contain_text("Downloading: 40%")
     assert page.locator("#model-progress").evaluate("e => e.value") == pytest.approx(0.4)
-    manager.state["model"] = model(state="loading", progress=0.75)
+    manager.state["model"] = model_state(state="loading", progress=0.75)
     expect(current).to_contain_text("Loading onto the machines: 75%")
-    manager.state["model"] = model()
+    manager.state["model"] = model_state()
     expect(current).to_contain_text("Ready. Members can chat.")
     expect(page.locator("#model-progress")).to_be_hidden()
-    manager.state["model"] = model(state="failed", error="Not enough disk space")
+    manager.state["model"] = model_state(state="failed", error="Not enough disk space")
     expect(current).to_contain_text("Not enough disk space")
 
 
 def test_stopping_the_model_asks_first_inside_the_page(page, manager):
-    manager.state["model"] = model()
+    manager.state["model"] = model_state()
     open_manager(page, manager)
     page.get_by_role("button", name="Stop the model").click()
     expect(page.get_by_text("Stop the model? Chats stop")).to_be_visible()
@@ -252,3 +252,31 @@ def test_picker_takes_any_repo_and_reads_again_for_a_new_chat_length(page, manag
     page.get_by_label("Or any model").press("Enter")
     expect(page.locator("#files-note")).to_have_text("No such model on Hugging Face")
     expect(page.locator("#files-table")).to_be_hidden()
+
+
+def test_one_button_starts_the_chosen_file(page, manager):
+    open_manager(page, manager)
+    page.get_by_role("button", name=re.compile("Qwen3.6 35B-A3B")).click()
+    page.locator("#files tr").filter(has_text="IQ4_XS").get_by_role("radio").check()
+    page.get_by_label("Chat length").select_option("16384")
+    expect(page.locator("#files tr").filter(has_text="IQ4_XS").get_by_role("radio")).to_be_checked()
+    page.get_by_label("Chats at once per line").select_option("4")
+    page.get_by_role("button", name="Use this model").click()
+    expect(page.locator("#current")).to_contain_text("Downloading: 10%")
+    assert manager.called("/api/model") == [
+        {"repo": REPO, "path": "Qwen3.6-35B-A3B-IQ4_XS.gguf", "ctx": 16384, "slots": 4}]
+
+
+def test_changing_a_running_model_asks_first(page, manager):
+    manager.state["model"] = model_state()
+    open_manager(page, manager)
+    page.get_by_role("button", name=re.compile("Qwen3.6 35B-A3B")).click()
+    page.get_by_role("button", name="Use this model").click()
+    expect(page.locator("#replace")).to_contain_text("The pool is running Qwen3.6 35B-A3B")
+    page.get_by_role("button", name="Keep the current one").click()
+    assert manager.called("/api/model") == []
+    page.get_by_role("button", name="Use this model").click()
+    page.get_by_role("button", name="Change model").click()
+    expect(page.locator("#current")).to_contain_text("Downloading")
+    expect(page.locator("#replace")).to_be_hidden()
+    assert len(manager.called("/api/model")) == 1

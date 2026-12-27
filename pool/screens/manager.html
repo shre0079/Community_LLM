@@ -138,6 +138,11 @@ td:first-child{display:block}td:first-child::before{content:none}}
 </div>
 <p id="files-note" aria-live="polite" style="margin-top:12px"></p>
 <table id="files-table" hidden><thead><tr><th>File</th><th>Quality</th><th>Size</th><th>GPU memory for one copy</th><th>Copies this pool holds</th><th>Speed (estimate)</th></tr></thead><tbody id="files"></tbody></table>
+<div class="row" id="choice" style="margin-top:12px" hidden><button type="button" id="use">Use this model</button><span id="choice-name"></span></div>
+<div class="confirm" id="replace" role="group" aria-label="Change the model" style="margin-top:12px" hidden>
+<span id="replace-text"></span>
+<button type="button" class="bad" id="replace-yes">Change model</button><button type="button" class="quiet" id="replace-no">Keep the current one</button>
+</div>
 </section>
 </main>
 <script nonce="__NONCE__">
@@ -443,7 +448,7 @@ renderers.push(s => {
   setText($("model-error"), (model && model.error) || "");
   $("stop-box").hidden = !model;
 });
-const picker = { repo: "", path: null, asked: 0 };
+const picker = { repo: "", path: null, local: false, asked: 0 };
 let suggestions = false;
 renderers.push(async () => {
   if (suggestions) return;
@@ -480,13 +485,43 @@ function choose(path) {
     radio.checked = radio.value === path;
     radio.closest("tr").classList.toggle("chosen", radio.checked);
   }
+  offer(path, path);
 }
+// Shows the one button that starts whatever is picked: a file of a repo, or a file on this computer.
+function offer(name, path) {
+  picker.path = path;
+  $("choice").hidden = !path;
+  $("replace").hidden = true;
+  setText($("choice-name"), name || "");
+}
+async function useModel() {
+  const settings = { ctx: Number($("ctx").value), slots: Number($("slots").value) };
+  const what = picker.local ? { local: picker.path } : { repo: picker.repo, path: picker.path };
+  const buttons = [$("use"), $("replace-yes"), $("replace-no")];
+  if (await send("/api/model", { ...what, ...settings }, buttons)) {
+    $("replace").hidden = true;
+    $("current").scrollIntoView({ block: "nearest" });
+  }
+}
+$("use").addEventListener("click", () => {
+  const running = state && state.model && state.model.state !== "failed";
+  if (!running) return useModel();
+  setText($("replace-text"), "The pool is running " + state.model.name +
+    ". Changing it stops chats until the new model has loaded.");
+  $("replace").hidden = false;
+  $("replace-no").focus();
+});
+$("replace-yes").addEventListener("click", useModel);
+$("replace-no").addEventListener("click", () => { $("replace").hidden = true; $("use").focus(); });
 async function showFiles(repo) {
   const asked = ++picker.asked;
   if (repo !== picker.repo) picker.path = null;
   picker.repo = repo;
   for (const button of $("suggested").children) button.setAttribute("aria-pressed", button.dataset.k === repo);
+  picker.local = false;
   $("files-table").hidden = true;
+  offer("", picker.path);
+  $("choice").hidden = true;
   setText($("files-note"), "Reading the model's files…");
   try {
     const found = await api("/api/files?repo=" + encodeURIComponent(repo) + "&ctx=" + $("ctx").value);

@@ -24,7 +24,7 @@ def manager_state() -> dict:
             "pending": [], "members": [], "model": None, "lines": [], "chats": [], "events": []}
 
 
-def model(**changes) -> dict:
+def model_state(**changes) -> dict:
     return {"name": "Qwen3.6 35B-A3B", "file": "Qwen3.6-35B-A3B-Q4_K_M.gguf", "quant": "Q4_K_M",
             "size_gb": 22.3, "state": "ready", "progress": 1.0, "error": None, **changes}
 
@@ -187,6 +187,9 @@ class Manager(Fake):
             state["pending"].remove(machine)
             if path == "/api/accept":
                 state["members"].append(member(machine["id"], machine["name"]))
+        elif path == "/api/model":
+            name = body.get("local") or body["repo"].split("/")[1]
+            state["model"] = model_state(name=name, state="downloading", progress=0.1)
         elif path == "/api/stop":
             state["model"], state["lines"] = None, []
         else:
