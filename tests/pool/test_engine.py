@@ -517,12 +517,14 @@ def test_lead_args_with_two_helpers():
 def test_lead_args_for_a_machine_alone():
     o = options(args_for(line_of([], [7, 5]), ["CUDA0", "CUDA1"], model_info()))
     assert "--rpc" not in o and (o["-dev"], o["-ts"], o["-ngl"]) == ("CUDA0,CUDA1", "7,6", "13")
+    o = options(args_for(line_of([], [12]), ["CPU"], model_info()))
+    assert o["-dev"] == "none" and "-ts" not in o and o["-ub"] == "512"
 
 
 def test_every_plan_puts_every_layer_where_it_says():
     rng = random.Random(1)
     for _ in range(3000):
-        layers, cpu_lead = rng.randint(1, 130), False
+        layers, cpu_lead = rng.randint(1, 130), rng.random() < 0.25
         sizes = [rng.randint(1, 3) for _ in range(rng.randint(0, 3))]
         lead_size = 1 if cpu_lead else rng.randint(1, 4)
         counts = shares(rng, layers, sum(sizes) + lead_size)
@@ -554,6 +556,6 @@ def test_lead_args_refuse_a_line_that_does_not_match():
 def test_every_flag_exists_in_llama_server(engine_dir):
     text = subprocess.run([engine_dir / "llama-server", "--help"], capture_output=True, text=True, timeout=30).stdout
     known = set(re.findall(r"(?<![\w-])--?[a-zA-Z][\w-]*", text))
-    used = set(options(args_for(line_of([[6]], [6]), ["CUDA0"], model_info())))
+    used = set(options(args_for(line_of([[6]], [6]), ["CPU"], model_info())))
     used |= set(options(args_for(line_of([], [12]), ["CUDA0"], model_info())))
     assert used <= known, used - known

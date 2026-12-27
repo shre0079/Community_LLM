@@ -569,23 +569,29 @@ def lead_args(
     and their local ports are in the order of the line.
     """
     helpers, lead = line.placements[:-1], line.placements[-1]
+    on_cpu = all(name.startswith("CPU") for name in machine_devices)
     if [len(p.layers) for p in helpers] != helper_device_counts or len(rpc_ports) != len(helpers):
         raise ValueError("The helpers and their devices do not match the line.")
-    if len(lead.layers) != len(machine_devices):
+    if not on_cpu and len(lead.layers) != len(machine_devices):
         raise ValueError("The lead's devices do not match the line.")
     if sum(sum(p.layers) for p in line.placements) != info.layers:
         raise ValueError("The line's layers do not add up to the model's.")
 
     args = ["-m", str(model_path), "--host", "127.0.0.1", "--port", str(port), "-c", str(ctx * slots), "-np", str(slots),
             "-fit", "off", "--no-ui", "--offline", "--no-context-shift", "--slot-save-path", str(slot_dir),
-            "-cram", "4096", "-b", "2048", "-ub", "2048"]
+            "-cram", "4096", "-b", "2048", "-ub", "512" if on_cpu else "2048"]
     if rpc_ports:
         args += ["--rpc", ",".join(f"127.0.0.1:{p}" for p in rpc_ports)]  # must come before -dev
     devices = [f"RPC{i}" for i in range(sum(helper_device_counts))]
     counts = [n for p in helpers for n in p.layers]
-    devices += machine_devices
-    counts += lead.layers
+    if on_cpu and not devices:
+        return [*args, "-dev", "none"]
+    if not on_cpu:
+        devices += machine_devices
+        counts += lead.layers
     offloaded = sum(counts) + 1  # llama.cpp counts the output layer as one more, and offloads from the end
     counts[-1] += 1
     args += ["-dev", ",".join(devices), "-ts", ",".join(map(str, counts)), "-ngl", str(offloaded)]
+    if on_cpu:
+        args += ["-ot", "^output.*=CPU"]  # without the ^ it would move every attn_output too
     return args
