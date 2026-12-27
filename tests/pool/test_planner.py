@@ -139,7 +139,7 @@ def test_an_extra_machine_must_earn_its_place():
 
 def test_two_copies_win_over_the_single_fastest_group():
     # The two fast cards are the quickest pair, but the rest could not hold a second copy between them.
-    pool = [machine("f1", 8, 900), machine("f2", 8, 900), machine("s1", 4.5, 100), machine("s2", 4.5, 100)]
+    pool = [machine("f1", 8, 900), machine("f2", 8, 900), machine("s1", 5.2, 100), machine("s2", 5.2, 100)]
     lines = plan(pool, small()).lines
     assert [set(line.machines) for line in lines] in ([{"f1", "s1"}, {"f2", "s2"}], [{"f1", "s2"}, {"f2", "s1"}])
     assert set(plan(pool, small(), copies=1).lines[0].machines) == {"f1", "f2"}
