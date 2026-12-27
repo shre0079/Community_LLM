@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("pool")
 MAX_PENDING = 50
 CHATS_AT_ONCE = 16  # per machine
+RAW_PIECE = 50_000  # bytes. As JSON they can get six times as long, and readers take 2 MB at most.
 WAITING_NOTE = 5.0  # seconds of silence before the other side hears that we are still at it
 PING_EVERY = 10.0
 
@@ -293,7 +294,8 @@ class Door:
         try:
             async with contextlib.aclosing(chunks):
                 async for chunk in chunks:
-                    yield {"raw": chunk.decode("latin-1")}  # any bytes survive this
+                    for start in range(0, len(chunk), RAW_PIECE):
+                        yield {"raw": chunk[start : start + RAW_PIECE].decode("latin-1")}  # any bytes survive this
             yield {"end": "stop"}
         except BadRequest as e:
             yield {"error": str(e), "status": 400}

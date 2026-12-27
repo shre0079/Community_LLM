@@ -317,14 +317,14 @@ async def test_a_copied_machine_folder_is_noticed(house):
 async def test_tool_replies_travel_as_events_and_keep_every_byte(house):
     class Raw(FakeEngine):
         async def raw(self, body):
-            yield bytes(range(256))
+            yield bytes(range(256)) * 4000
             yield b"\n\n"
 
     house.serve(Raw())
     machine = await house.member()
     events = await machine.events("/tools", ask(tools=[{"type": "function"}]))
-    assert "".join(e.get("raw", "") for e in events).encode("latin-1") == bytes(range(256)) + b"\n\n"
-    assert events[-1] == {"end": "stop"}
+    assert "".join(e.get("raw", "") for e in events).encode("latin-1") == bytes(range(256)) * 4000 + b"\n\n"
+    assert events[-1] == {"end": "stop"} and max(len(json.dumps(e)) for e in events) < 1_000_000
 
 
 @pytest.fixture
