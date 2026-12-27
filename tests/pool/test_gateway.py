@@ -5,7 +5,7 @@ import random
 import pytest
 
 from pool.desk import Desk, ServingLine
-from pool.engine_client import BadRequest, LineLost
+from pool.engine_client import BadRequest, LineLost, Stuck
 from pool.gateway import Gateway
 from pool.store import Store
 
@@ -34,7 +34,7 @@ class FakeEngine:
 
     async def write(self, body):
         self.requests.append(body)
-        tokens, prompt, held, count = list(body["prompt"]), len(body["prompt"]), "", 0
+        tokens, held, count = list(body["prompt"]), "", 0
         assert all(0 <= t < 256 for t in tokens)
         bytes(tokens).decode()  # a prompt with half a letter would be garbled
         start = tokens.index(ord("|")) + 1
@@ -263,6 +263,9 @@ async def test_leaving_the_page_frees_the_seat(gate):
     ({}, "no messages"),
     ({"messages": [{"role": "user", "content": [{"type": "image_url"}]}]}, "text only"),
     (ask(max_tokens="many"), "whole number"),
+    (ask(max_completion_tokens=-2), "whole number"),
+    (ask(n=3), "one reply at a time"),
+    (ask(logprobs=True), "without logprobs"),
     (ask("x" * 2000 + "|"), "Start a new chat"),
 ])
 async def test_bad_requests_are_explained(gate, body, words):
@@ -274,7 +277,7 @@ async def test_bad_requests_are_explained(gate, body, words):
 
 async def test_without_a_model_there_is_nothing_to_wait_for(tmp_path):
     gate = Gateway(Store(tmp_path), Desk())
-    with pytest.raises(LineLost, match="not started a model"):
+    with pytest.raises(LineLost, match="No model is running"):
         await gate.start("ann", ask("hello"))
 
 
@@ -283,6 +286,7 @@ async def test_a_reply_is_not_continued_by_another_model(gate):
     chat = await gate.start("ann", ask())
     gate.desk.close(1)
     gate.desk.open(line(2, model="other"), 1)
+    asyncio.get_running_loop().call_later(0.02, gate.desk.use, "other")
     with pytest.raises(BadRequest, match="changed the model"):
         async for _ in gate.write(chat):
             pass
@@ -296,3 +300,160 @@ async def test_a_private_chat_never_waits_for_trust_that_nobody_has(gate):
     chat = await gate.start("ann", ask(private=True))
     async for _ in gate.write(chat):
         assert chat.line_id == 2
+
+
+async def test_an_engine_builds_only_on_the_same_members_chats(gate):
+    engine = FakeEngine()
+    gate.desk.open(line(1, engine), 1)
+    for member in ("ann", "ann", "bob", "ann"):
+        chat = await gate.start(member, ask())
+        async for _ in gate.write(chat):
+            pass
+    assert [r["cache_prompt"] for r in engine.requests] == [False, True, False, False]
+
+
+@pytest.mark.parametrize("given", [{}, {"max_tokens": None}, {"max_tokens": -1}, {"max_completion_tokens": None}])
+async def test_ways_to_say_no_limit(gate, given):
+    engine = FakeEngine()
+    gate.desk.open(line(1, engine), 1)
+    await reply(gate, ask(**given))
+    assert engine.requests[0]["n_predict"] == -1
+
+
+async def test_a_reply_with_a_format_does_not_think_first(gate):
+    class Thinker(FakeEngine):
+        asked = None
+
+        async def prompt(self, body):
+            self.asked = body
+            return await super().prompt(body) + "<think>"
+
+    engine = Thinker()
+    gate.desk.open(line(1, engine), 1)
+    chat = await gate.start("ann", ask(response_format={"type": "json_object"}))
+    assert engine.asked["chat_template_kwargs"] == {"enable_thinking": False} and not chat.request["thinking"]
+    chat = await gate.start("ann", ask())
+    assert "chat_template_kwargs" not in engine.asked and chat.request["thinking"]
+
+
+@pytest.mark.parametrize("event", [
+    {"tokens_predicted": 10**9, "tokens": [1], "content": "a"},
+    {"tokens_predicted": 1, "tokens": [2**40], "content": "a"},
+    {"tokens_predicted": 1, "tokens": "a", "content": "a"},
+    {"tokens_predicted": "1", "tokens": [1], "content": "a"},
+    {"tokens_predicted": 1, "tokens": [1], "content": None},
+    {"tokens_predicted": 1, "tokens": [1] * 1000, "content": "a"},
+    {},
+])
+async def test_an_engine_that_sends_nonsense_loses_the_chat(gate, event):
+    class Odd(FakeEngine):
+        async def write(self, body):
+            yield event
+
+    gate.recheck_s = 60
+    gate.desk.open(line(1, Odd()), 1)
+    gate.desk.open(line(2, ms=30), 1)
+    chat = await gate.start("ann", ask())
+    text = "".join([t async for t in gate.write(chat)])
+    assert text and chat.line_id == 2 and chat.moves == 1 and gate.desk.lines[1].down
+
+
+async def test_an_engine_cannot_write_more_than_a_chat_can_hold(gate):
+    class Endless(FakeEngine):
+        async def write(self, body):
+            for n in range(1, 10**6):
+                yield {"tokens_predicted": n * 200, "tokens": [1], "content": "a"}
+
+    gate.recheck_s = 60
+    gate.desk.open(line(1, Endless()), 1)
+    gate.desk.open(line(2, ms=30), 1)
+    chat = await gate.start("ann", ask())
+    async for _ in gate.write(chat):
+        pass
+    assert chat.finish and chat.moves == 1 and not gate.desk.lines[2].down  # the next machine is not blamed
+
+
+async def test_a_reply_that_fills_the_chat_ends_as_too_long(gate):
+    gate.desk.open(line(1, FakeEngine(12), ctx=10), 1)
+    chat = await gate.start("ann", ask())
+    text = "".join([t async for t in gate.write(chat)])
+    assert text and chat.finish == "length" and chat.moves == 1
+
+
+async def test_a_stuck_line_is_marked_and_not_asked_again(gate):
+    class Hung(FakeEngine):
+        async def write(self, body):
+            raise Stuck("hung")
+            yield
+
+    gate.desk.open(line(1, Hung()), 1)
+    gate.desk.open(line(2, ms=30), 1)
+    chat = await gate.start("ann", ask())
+    async for _ in gate.write(chat):
+        pass
+    await asyncio.sleep(0.05)
+    first = gate.desk.lines[1]
+    assert chat.line_id == 2 and first.stuck and first.down and not gate._checks
+
+
+class ToolEngine(FakeEngine):
+    """Answers requests with tools: with `before` pieces, and then the end or a failure."""
+
+    def __init__(self, before=(b"a", b"b"), fails=False):
+        super().__init__()
+        self.before, self.fails, self.read = before, fails, []
+
+    async def prompt(self, body):
+        self.read.append(body)
+        return await super().prompt(body)
+
+    async def raw(self, body):
+        self.requests.append(body)
+        for piece in self.before:
+            yield piece
+        if self.fails:
+            raise LineLost("unplugged")
+
+
+TOOL = {"type": "function", "function": {"name": "f"}}
+
+
+async def test_tools_choose_a_seat_by_what_it_has_read(gate):
+    engine = ToolEngine()
+    gate.desk.open(line(1, engine), 2)
+    body = ask(tools=[TOOL], model="x", private=False, id_slot=7, temperature=0)
+    for _ in range(2):
+        assert [c async for c in gate.tools("ann", body)] == [b"a", b"b"]
+    assert engine.read[0] == {"messages": body["messages"], "tools": [TOOL]}
+    one, two = engine.requests
+    assert one == {"messages": body["messages"], "tools": [TOOL], "temperature": 0, "id_slot": one["id_slot"], "cache_prompt": False}
+    assert two["id_slot"] == one["id_slot"] and two["cache_prompt"]
+    assert not gate.chats
+
+
+async def test_a_tool_request_that_is_too_long_is_explained(gate):
+    gate.desk.open(line(1, ToolEngine()), 1)
+    with pytest.raises(BadRequest, match="Start a new chat"):
+        [c async for c in gate.tools("ann", ask("x" * 2000, tools=[TOOL]))]
+    assert not gate.chats
+
+
+async def test_a_tool_request_moves_only_before_its_first_word(gate):
+    gate.recheck_s = 60
+    gate.desk.open(line(1, ToolEngine((), fails=True)), 1)
+    gate.desk.open(line(2, ToolEngine(), ms=30), 1)
+    assert [c async for c in gate.tools("ann", ask(tools=[TOOL]))] == [b"a", b"b"]
+    gate.desk.close(2)
+    gate.desk.open(line(3, ToolEngine((b"a",), fails=True)), 1)
+    with pytest.raises(LineLost, match="Please ask again"):
+        [c async for c in gate.tools("ann", ask(tools=[TOOL]))]
+
+
+async def test_empty_tool_arguments_are_filled_in(gate):
+    engine = ToolEngine()
+    gate.desk.open(line(1, engine), 1)
+    calls = [{"function": {"name": "f", "arguments": given}} for given in ("", None, '{"a": 1}')]
+    messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "", "tool_calls": calls}]
+    [c async for c in gate.tools("ann", {"messages": messages, "tools": [TOOL]})]
+    sent = engine.requests[0]["messages"][1]["tool_calls"]
+    assert [c["function"]["arguments"] for c in sent] == ["{}", "{}", '{"a": 1}']

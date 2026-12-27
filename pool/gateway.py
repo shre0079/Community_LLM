@@ -210,28 +210,29 @@ class Gateway:
 
     async def tools(self, member_id: str, body: dict) -> AsyncIterator[bytes]:
         """Requests with tools use llama-server's own format. They can start again, but not continue half-way."""
-        chat = Chat(uuid.uuid4().hex, member_id, {"private": bool(body.get("private"))})
-        self._check_possible(chat.request["private"])
+        chat = Chat(uuid.uuid4().hex, member_id, {"private": bool(body.get("private")), "engine": {}})
+        body = {k: v for k, v in body.items() if k not in ("private", "id_slot", "model")} | {"messages": _messages(body)}
         self.chats[chat.id] = chat
-        body = {k: v for k, v in body.items() if k not in ("private", "id_slot", "model")}
         started = False
         try:
+            await self._read_request(chat, {k: body[k] for k in TOOL_PARTS if body.get(k) is not None})
             while True:
-                seat = await self.desk.take(member_id, [], chat.request["private"])
+                seat = await self.desk.take(member_id, chat.prompt, chat.request["private"], chat.request["model"])
                 chat.line_id, chat.state = seat.line.id, "writing"
+                request = {**body, "id_slot": seat.number, "cache_prompt": seat.owner == member_id}
                 try:
-                    async with contextlib.aclosing(seat.line.engine.raw({**body, "id_slot": seat.number})) as chunks:
+                    async with contextlib.aclosing(seat.line.engine.raw(request)) as chunks:
                         async for chunk in chunks:
                             started = True
                             yield chunk
                     return
-                except LineLost:
-                    self._doubt(seat.line)
+                except LineLost as e:
+                    self._doubt(seat.line, e)
                     chat.moves += 1
                     if started or chat.moves > MOVES_LIMIT:
                         raise LineLost("The machine writing this left. Please ask again.") from None
                 finally:
-                    self.desk.give_back(seat)
+                    self.desk.give_back(seat, chat.prompt)
         finally:
             self.forget(chat)
 
