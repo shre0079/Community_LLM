@@ -4,6 +4,8 @@ import contextlib
 import re
 import socket
 import ssl
+import statistics
+import time
 from collections.abc import Callable
 
 from pool import ca
@@ -88,7 +90,14 @@ class PeerServer:
             _no_delay(writer)
             line = await asyncio.wait_for(_read_line(reader), HANDSHAKE_TIMEOUT)
             member_id = ca.peer_id(writer.get_extra_info("ssl_object"))
-            local = await self._open_local(member_id, line)
+            found = re.fullmatch(rb"POOL1 ([\w.:-]+)\n", line)
+            service = found[1].decode() if found else ""
+            address = self._resolve(member_id, service) if member_id and service else None
+            if address and service == "ping":
+                writer.write(b"ok\n")
+                await _echo(reader, writer)
+                return
+            local = await self._open_local(address)
             writer.write(b"ok\n" if local else b"no\n")
             if local:
                 writers.append(local[1])
@@ -100,15 +109,19 @@ class PeerServer:
             for each in writers:
                 each.close()
 
-    async def _open_local(self, member_id: str | None, line: bytes) -> Stream | None:
-        found = re.fullmatch(rb"POOL1 ([\w.:-]+)\n", line)
-        address = member_id and found and self._resolve(member_id, found[1].decode())
+    async def _open_local(self, address: tuple[str, int] | None) -> Stream | None:
         if not address:
             return None
         try:
             return await asyncio.wait_for(_connect(*address), HANDSHAKE_TIMEOUT)
         except (OSError, asyncio.TimeoutError):
             return None
+
+
+async def _echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    while True:
+        writer.write(await reader.readexactly(8))
+        await writer.drain()
 
 
 async def _stop(live: dict[asyncio.Task, list[asyncio.StreamWriter]]) -> None:
@@ -147,3 +160,20 @@ async def open_service(
         if isinstance(e, (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError)) and not isinstance(e, ConnectionError):
             raise ConnectionError(f"no link to {member_id} at {host}:{port}: {e!r}") from e
         raise
+
+
+async def ping(ctx: ssl.SSLContext, host: str, port: int, member_id: str, count: int = 5) -> float:
+    """Median round trip to a member, in milliseconds."""
+    reader, writer = await open_service(ctx, host, port, member_id, "ping")
+    try:
+        times = []
+        for number in range(count):
+            start = time.perf_counter()
+            writer.write(number.to_bytes(8, "big"))
+            await asyncio.wait_for(reader.readexactly(8), HANDSHAKE_TIMEOUT)
+            times.append((time.perf_counter() - start) * 1000)
+        return statistics.median(times)
+    except (asyncio.TimeoutError, asyncio.IncompleteReadError) as e:
+        raise ConnectionError(f"{member_id} stopped answering") from e
+    finally:
+        writer.close()

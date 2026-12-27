@@ -210,3 +210,17 @@ async def test_either_end_closing_closes_both(pool):
         reader, writer = await tunnel.open_service(pool.client_ctx(), "127.0.0.1", port, "box", "b")
         assert await asyncio.wait_for(reader.read(), 5) == b"bye"
         writer.close()
+
+
+async def test_ping(pool):
+    async with peer(pool, {"ping": True}) as (_, port):
+        ms = await tunnel.ping(pool.client_ctx(), "127.0.0.1", port, "box", count=7)
+        assert 0 < ms < 500
+        with pytest.raises(tunnel.PeerRefused):
+            await tunnel.ping(pool.client_ctx("eve"), "127.0.0.1", port, "box")
+
+
+async def test_ping_needs_permission(pool):
+    async with peer(pool, {}) as (_, port):
+        with pytest.raises(tunnel.PeerRefused):
+            await tunnel.ping(pool.client_ctx(), "127.0.0.1", port, "box")
