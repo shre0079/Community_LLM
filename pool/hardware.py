@@ -255,7 +255,7 @@ def _cpu_name() -> str:
     return platform.processor() or platform.machine()
 
 
-def _default_ip() -> str:
+def local_address() -> str:
     """The address of the connection this computer uses to reach others. Nothing is sent."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         try:
@@ -276,7 +276,7 @@ def _look(bin_dir: Path, gpus: list[tuple[Device, str]], local_ip: str | None) -
     devices = [device for device, _ in gpus] or [Device("CPU", "cpu", memory.total, memory.available, _DEFAULT["cpu"])]
     shared = all(is_integrated(about, device.kind) for device, about in gpus)
     apple = next((d.bandwidth for d in devices if d.kind == "metal"), None)
-    link, mbps = link_type(local_ip or _default_ip())
+    link, mbps = link_type(local_ip or local_address())
     system = platform.system()
     return Hardware(
         {"Darwin": "macOS"}.get(system, system), _cpu_name(), memory.total, memory.available,
