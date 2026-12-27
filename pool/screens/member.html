@@ -45,6 +45,8 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 .composer{position:sticky;bottom:0;background:var(--bg);padding:10px 0 14px;border-top:1px solid var(--rule)}
 .composer .row{flex-wrap:nowrap;align-items:flex-end}
 textarea{flex:1;font:16px/1.45 Inter,system-ui,sans-serif;min-height:52px;max-height:40vh;padding:12px;border-radius:8px;border:2px solid var(--rule);background:var(--bg);color:var(--ink);resize:vertical}
+summary{cursor:pointer;min-height:44px;display:list-item;line-height:44px;font-weight:600}
+.think>div{white-space:pre-wrap;color:var(--soft);font-size:14px;border-left:3px solid var(--rule);padding-left:12px;margin-bottom:10px}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -185,7 +187,11 @@ function addBubble(role) {
   return node;
 }
 function note(reply, text) { reply.node.append(el("p", { class: "note" }, text)); }
-function showAnswer(reply) { setText(reply.answer, reply.content); }
+function showAnswer(reply) {
+  reply.think.hidden = !reply.thinking;
+  setText(reply.think.lastChild, reply.thinking);
+  setText(reply.answer, reply.content);
+}
 // Calls back with each JSON piece of an SSE stream; returns true if the stream said it was done.
 async function readStream(body, onPiece) {
   const reader = body.getReader(), decoder = new TextDecoder();
@@ -209,8 +215,11 @@ async function ask(text) {
   turns.push(question);
   const was = atBottom();
   addBubble("user").textContent = text;
-  const reply = { role: "assistant", content: "", node: addBubble("assistant"), answer: el("div", { class: "answer" }) };
-  reply.node.append(reply.answer);
+  const reply = { role: "assistant", content: "", thinking: "", node: addBubble("assistant"),
+    think: el("details", { class: "think" }, el("summary", {}, "Thinking"), el("div")),
+    answer: el("div", { class: "answer" }) };
+  reply.think.hidden = true;
+  reply.node.append(reply.think, reply.answer);
   follow(true);
   running = { abort: new AbortController(), reply };
   busy(true);
@@ -243,6 +252,7 @@ async function ask(text) {
 }
 function received(reply, delta) {
   if (typeof delta.content === "string") reply.content += delta.content;
+  if (typeof delta.reasoning_content === "string") reply.thinking += delta.reasoning_content;
 }
 function finish(reply, question, failed, stopped) {
   if (running && running.reply !== reply || !reply.node.isConnected) return; // a new chat was started

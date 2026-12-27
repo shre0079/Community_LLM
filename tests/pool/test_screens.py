@@ -550,3 +550,17 @@ def test_new_chat_forgets_the_old_one(page, pool_member):
     say(page, "Again")
     expect(page.locator(".msg.assistant .answer")).to_have_text("fresh")
     assert pool_member.called("/v1/chat/completions")[1]["messages"] == [{"role": "user", "content": "Again"}]
+
+
+def test_thinking_is_kept_folded_away_from_the_answer(page, pool_member):
+    pool_member.replies = [[("think", "Let me "), ("think", "see."), ("say", "Four.")], [("say", "ok")]]
+    open_member(page, pool_member)
+    say(page, "2+2?")
+    reply = page.locator(".msg.assistant")
+    expect(reply.locator(".answer")).to_have_text("Four.")
+    expect(reply.get_by_text("Let me see.")).to_be_hidden()
+    reply.get_by_text("Thinking").click()
+    expect(reply.get_by_text("Let me see.")).to_be_visible()
+    say(page, "Again")
+    expect(page.locator(".msg.assistant").nth(1).locator(".think")).to_be_hidden()
+    assert pool_member.called("/v1/chat/completions")[1]["messages"][1] == {"role": "assistant", "content": "Four."}
