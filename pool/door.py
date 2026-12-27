@@ -131,14 +131,15 @@ class Door:
                     if station is None:
                         station = Station(
                             member.id, member.name, request.remote, link, read_hardware(details["hardware"]),
-                            int(details["port"]), trusted=self.m.store.member(member.id).trusted,
+                            details["port"], trusted=self.m.store.member(member.id).trusted,
                         )
+                        self._update(station, details)
                         pings = asyncio.create_task(self._ping(station))
                         self.m.arrived(station)
                     self._update(station, details)
                 elif station:
                     self.m.heard(station, news, details)
-            except (KeyError, TypeError, ValueError, Problem) as e:
+            except (KeyError, TypeError, ValueError, OverflowError, Problem) as e:
                 log.warning("%s sent something odd: %s", member.name, e)
 
         link = Link(ws, {}, heard)
@@ -155,9 +156,11 @@ class Door:
 
     def _update(self, station: Station, details: dict) -> None:
         before = station.available, station.hardware.link
-        station.hardware = read_hardware(details["hardware"])
-        station.port = int(details["port"])
-        station.sharing, station.free_now = bool(details["sharing"]), int(details["free_now"])
+        port, free = details["port"], details["free_now"]
+        if not isinstance(port, int) or not 0 < port < 65536 or not isinstance(free, int) or not 0 <= free < 10**16:
+            raise ValueError("numbers out of range")
+        station.hardware, station.port, station.free_now = read_hardware(details["hardware"]), port, free
+        station.sharing = bool(details["sharing"])
         station.available = bool(details["available"])
         station.trouble = str(details["warn"])[:200] if details["warn"] else None
         if details["version"] != __version__:
