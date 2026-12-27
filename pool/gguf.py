@@ -1,6 +1,8 @@
 """Reads a model file's header: layers, sizes, chat memory."""
+import os
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 
 # ggml tensor type -> (elements per block, bytes per block)
 TYPES = {
@@ -33,6 +35,17 @@ class ModelInfo:
     experts_used: int
     file_bytes: int
     chat_template: bool
+
+    @property
+    def mixture(self) -> bool:
+        return self.experts > 0 and any(self.expert_bytes)
+
+    @property
+    def active_bytes(self) -> float:
+        """Weight bytes read to produce one token."""
+        dense = sum(self.layer_bytes) - sum(self.expert_bytes) + self.output_bytes
+        share = self.experts_used / self.experts if self.experts else 0
+        return dense + sum(self.expert_bytes) * share
 
 
 class NeedMore(Exception):
@@ -204,4 +217,36 @@ def read_info(data: bytes, file_bytes: int) -> ModelInfo:
         experts_used=_integer(values, f"{arch}.expert_used_count", 0),
         file_bytes=file_bytes,
         chat_template="tokenizer.chat_template" in values,
+    )
+
+
+def read_file(path: str | Path) -> ModelInfo:
+    """Reads a local model file's header, however long it is."""
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        data = f.read(1 << 20)
+        while True:
+            try:
+                return read_info(data, size)
+            except NeedMore as more:
+                extra = f.read(max(more.bytes, 2 * len(data)) - len(data))
+                if not extra:
+                    raise ValueError("damaged model file: it ends inside its header") from None
+                data += extra
+
+
+def scale_info(info: ModelInfo, file_bytes: int) -> ModelInfo:
+    """The same model in another quantization: weights grow or shrink with the file."""
+    ratio = file_bytes / info.file_bytes
+
+    def scaled(sizes: tuple[int, ...]) -> tuple[int, ...]:
+        return tuple(round(s * ratio) for s in sizes)
+
+    return replace(
+        info,
+        file_bytes=file_bytes,
+        layer_bytes=scaled(info.layer_bytes),
+        expert_bytes=scaled(info.expert_bytes),
+        input_bytes=round(info.input_bytes * ratio),
+        output_bytes=round(info.output_bytes * ratio),
     )

@@ -4,7 +4,7 @@ import tracemalloc
 
 import pytest
 
-from pool.gguf import NeedMore, read_info
+from pool.gguf import NeedMore, read_file, read_info, scale_info
 
 BIG = 10**9
 F32, F16, Q4_K = 0, 1, 12
@@ -169,3 +169,39 @@ def test_a_count_that_cannot_fit_is_refused_even_from_a_short_prefix():
 
 def test_header_may_not_run_past_the_file(tiny):
     refuses(tiny[:5000], file_bytes=5000)
+
+
+def test_reads_a_file(tiny_model, tiny):
+    assert read_file(tiny_model) == read_info(tiny, len(tiny))
+
+
+def test_reads_a_header_longer_than_the_first_prefix(tmp_path):
+    path = tmp_path / "long.gguf"
+    path.write_bytes(header(basics() + [string("general.description", "x" * 3_000_000)], []))
+    assert read_file(path).layers == 2
+
+
+def test_truncated_file_is_refused(tmp_path, tiny):
+    path = tmp_path / "cut.gguf"
+    path.write_bytes(tiny[:5000])
+    with pytest.raises(ValueError):
+        read_file(path)
+
+
+def test_only_experts_in_use_are_read_per_token(tiny):
+    info = read_info(tiny, len(tiny))
+    experts = sum(info.expert_bytes)
+    assert info.mixture
+    assert info.active_bytes == sum(info.layer_bytes) + info.output_bytes - experts + experts * 2 / 8
+    dense = read_info(header(basics(), [tensor("blk.0.x", (8,))]), BIG)
+    assert not dense.mixture and dense.active_bytes == 16
+
+
+def test_another_quantization_scales_weights_but_not_chat_memory(tiny):
+    info = read_info(tiny, len(tiny))
+    half = scale_info(info, info.file_bytes // 2)
+    assert half.file_bytes == info.file_bytes // 2
+    assert half.layer_bytes[0] == pytest.approx(info.layer_bytes[0] / 2, abs=2)
+    assert half.expert_bytes[0] == pytest.approx(info.expert_bytes[0] / 2, abs=2)
+    assert half.output_bytes == pytest.approx(info.output_bytes / 2, abs=2)
+    assert half.kv_per_token == info.kv_per_token
