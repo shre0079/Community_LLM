@@ -305,18 +305,19 @@ class Agent:
         elif clock - self._idle_since > 3:
             hw.devices = [replace(d, free=free[d.name]) for d in hw.devices]
             hw.ram_free = ram
-        self._awake.set(busy)
-        self.warn = self._reason_to_rest(busy, free, plugged, clock)
+        # On shared memory, what counts is how much the whole computer has left.
+        left = ram if hw.shared else min(free.values())
+        self.warn = self._reason_to_rest(left, 700_000_000 if hw.shared else TIGHT, plugged, clock)
         return {
             "hardware": hw.to_dict(), "available": self.sharing and not self.warn,
             "sharing": self.sharing, "warn": self.warn, "free_now": sum(free.values()),
         }
 
-    def _reason_to_rest(self, busy: bool, free: dict[str, int], plugged: bool | None, clock: float) -> str | None:
+    def _reason_to_rest(self, left: int, tight: int, plugged: bool | None, clock: float) -> str | None:
         reason = None
         if plugged is False:
             reason = "On battery"
-        elif self._squeezed(min(free.values())):
+        elif self._squeezed(left, tight):
             reason = "Another program needs the memory"
         if reason:
             self._trouble_until = clock + CALM
@@ -324,14 +325,14 @@ class Agent:
             reason = self.warn
         return reason
 
-    def _squeezed(self, free: int) -> bool:
+    def _squeezed(self, left: int, tight: int) -> bool:
         """Whether something else took memory after our model was in place."""
         if not self.pool.get("ready"):
             self._loaded_free = None
             return False
         if self._loaded_free is None:
-            self._loaded_free = free
-        return free < TIGHT and free < self._loaded_free - TIGHT
+            self._loaded_free = left
+        return left < tight and left < self._loaded_free - TIGHT
 
     def _local_ip(self) -> str | None:
         for connection in psutil.Process().net_connections("tcp"):
