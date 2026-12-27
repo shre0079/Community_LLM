@@ -47,6 +47,18 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 textarea{flex:1;font:16px/1.45 Inter,system-ui,sans-serif;min-height:52px;max-height:40vh;padding:12px;border-radius:8px;border:2px solid var(--rule);background:var(--bg);color:var(--ink);resize:vertical}
 summary{cursor:pointer;min-height:44px;display:list-item;line-height:44px;font-weight:600}
 .think>div{white-space:pre-wrap;color:var(--soft);font-size:14px;border-left:3px solid var(--rule);padding-left:12px;margin-bottom:10px}
+.answer>*{margin:0 0 10px;max-width:none}.answer>:last-child{margin-bottom:0}
+.answer{white-space:normal}
+.answer p,.answer li,.answer blockquote{white-space:pre-wrap}
+.answer h3,.answer h4,.answer h5,.answer h6{font-size:18px;margin-top:6px}
+.answer ul,.answer ol{padding-left:24px}
+.answer blockquote{border-left:3px solid var(--rule);padding-left:12px;color:var(--soft)}
+.answer a{color:inherit;text-underline-offset:3px}
+.answer code{font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--panel);border-radius:4px;padding:1px 4px}
+.answer pre{margin:0;overflow-x:auto;padding:12px;white-space:pre}
+.answer pre code{background:none;padding:0;white-space:pre;overflow-wrap:normal;word-break:normal}
+.block{border:1px solid var(--rule);border-radius:8px}
+.block>div{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--panel);padding:2px 4px 2px 12px;border-radius:7px 7px 0 0;font-size:13px}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -174,6 +186,93 @@ $("share").addEventListener("click", async () => {
   $("share").disabled = false;
   $("share").focus();
 });
+// A small, safe Markdown: it only ever builds elements and text nodes, never reads HTML.
+const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\s\n](?:[^*\n]*[^*\s\n])?)\*|!?\[([^\[\]\n]*)\]\(([^()\s]+)\)|(https?:\/\/[^\s<>()\[\]"'`]+)/g;
+function link(address, label) {
+  try {
+    if (!/^https?:\/\//i.test(address)) return null;
+    return el("a", { href: new URL(address).href, rel: "noopener noreferrer", target: "_blank" }, label);
+  } catch (error) { return null; }
+}
+function inline(node, text) {
+  let done = 0;
+  for (const match of text.matchAll(INLINE)) {
+    const [whole, code, bold, italic, label, target, bare] = match;
+    let piece = null, rest = "";
+    if (code != null) piece = el("code", {}, code);
+    else if (bold != null) inline(piece = el("strong"), bold);
+    else if (italic != null) inline(piece = el("em"), italic);
+    else if (target != null) piece = link(target, label || target);
+    else {
+      const address = bare.replace(/[.,;:!?*_]+$/, "");
+      rest = bare.slice(address.length);
+      piece = link(address, address);
+    }
+    node.append(text.slice(done, match.index), piece || whole, piece ? rest : "");
+    done = match.index + whole.length;
+  }
+  node.append(text.slice(done));
+  return node;
+}
+const FENCE = /^\s{0,3}(```+|~~~+)\s*([\w+#.-]*)/, HEADING = /^(#{1,6})\s+(.*)$/;
+const QUOTE = /^\s*>/, ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])\s+/;
+function codeBlock(language, code) {
+  return el("div", { class: "block" }, el("div", {}, el("span", {}, language || "code")),
+    el("pre", { tabindex: "0" }, el("code", {}, code)));
+}
+// Splits text into blocks. `src` says whether a block changed since the last piece of the stream.
+function blocks(text) {
+  const lines = text.split("\n"), out = [];
+  let i = 0;
+  const add = (from, make) => out.push({ src: lines.slice(from, i).join("\n"), make });
+  while (i < lines.length) {
+    const from = i, line = lines[i];
+    let match;
+    if ((match = FENCE.exec(line))) {
+      const [, fence, language] = match, body = [];
+      for (i++; i < lines.length && !lines[i].trim().startsWith(fence); i++) body.push(lines[i]);
+      i++;
+      add(from, () => codeBlock(language, body.join("\n")));
+    } else if ((match = HEADING.exec(line))) {
+      const level = Math.min(match[1].length + 2, 6), words = match[2];
+      i++;
+      add(from, () => inline(el("h" + level), words));
+    } else if (QUOTE.test(line)) {
+      while (i < lines.length && QUOTE.test(lines[i])) i++;
+      const words = lines.slice(from, i).map(l => l.replace(/^[\s>]+/, "")).join("\n");
+      add(from, () => inline(el("blockquote"), words));
+    } else if (ITEM.test(line)) {
+      const ordered = /^\s*\d/.test(line), items = [];
+      for (; i < lines.length; i++) {
+        if (ITEM.test(lines[i])) items.push(lines[i].replace(ITEM, ""));
+        else if (/^\s{2,}\S/.test(lines[i])) items[items.length - 1] += "\n" + lines[i].trim();
+        else break;
+      }
+      const start = ordered ? String(parseInt(line, 10)) : "1";
+      add(from, () => el(ordered ? "ol" : "ul", ordered ? { start } : {}, ...items.map(t => inline(el("li"), t))));
+    } else if (!line.trim()) {
+      i++;
+    } else {
+      for (i++; i < lines.length && lines[i].trim() && ![FENCE, HEADING, QUOTE, ITEM].some(r => r.test(lines[i])); i++);
+      const words = lines.slice(from, i).join("\n");
+      add(from, () => inline(el("p"), words));
+    }
+  }
+  return out;
+}
+// Only blocks that changed are rebuilt, so focus and selection in finished ones stay put.
+function renderMarkdown(target, text) {
+  const wanted = blocks(text);
+  wanted.forEach((block, i) => {
+    const old = target.children[i];
+    if (old && old.src === block.src) return;
+    const node = block.make();
+    node.src = block.src;
+    if (old) old.replaceWith(node); else target.append(node);
+  });
+  while (target.children.length > wanted.length) target.lastChild.remove();
+}
+
 // The chat lives only in this page: closing or reloading it forgets everything.
 let turns = [];
 let running = null;
@@ -190,7 +289,7 @@ function note(reply, text) { reply.node.append(el("p", { class: "note" }, text))
 function showAnswer(reply) {
   reply.think.hidden = !reply.thinking;
   setText(reply.think.lastChild, reply.thinking);
-  setText(reply.answer, reply.content);
+  renderMarkdown(reply.answer, reply.content);
 }
 // Calls back with each JSON piece of an SSE stream; returns true if the stream said it was done.
 async function readStream(body, onPiece) {

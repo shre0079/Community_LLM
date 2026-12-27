@@ -564,3 +564,60 @@ def test_thinking_is_kept_folded_away_from_the_answer(page, pool_member):
     say(page, "Again")
     expect(page.locator(".msg.assistant").nth(1).locator(".think")).to_be_hidden()
     assert pool_member.called("/v1/chat/completions")[1]["messages"][1] == {"role": "assistant", "content": "Four."}
+
+
+MARKDOWN = """## Plan
+Some **bold**, *slanted* and `inline` words. See [the docs](https://example.com/a) or http://example.org/b.
+
+- one
+- two
+
+3. three
+4. four
+
+> quoted
+
+```python
+if a < b:
+    print("<b>")
+```
+"""
+
+
+def reply_to(page, pool_member, text):
+    pool_member.replies = [[("say", text[i:i + 7]) for i in range(0, len(text), 7)]]
+    open_member(page, pool_member)
+    say(page, "Hi")
+    expect(page.locator("#announce")).to_have_text("Reply finished")
+    return page.locator(".msg.assistant .answer")
+
+
+def test_replies_are_shown_as_simple_markdown(page, pool_member):
+    answer = reply_to(page, pool_member, MARKDOWN)
+    expect(answer.locator("h4")).to_have_text("Plan")
+    expect(answer.locator("strong")).to_have_text("bold")
+    expect(answer.locator("em")).to_have_text("slanted")
+    expect(answer.locator("p code")).to_have_text("inline")
+    expect(answer.locator("ul li")).to_have_text(["one", "two"])
+    expect(answer.locator("ol")).to_have_attribute("start", "3")
+    expect(answer.locator("blockquote")).to_have_text("quoted")
+    assert answer.locator("pre code").text_content() == 'if a < b:\n    print("<b>")'
+    links = answer.locator("a")
+    expect(links).to_have_count(2)
+    expect(links.first).to_have_attribute("href", "https://example.com/a")
+    expect(links.first).to_have_attribute("rel", "noopener noreferrer")
+    expect(links.nth(1)).to_have_attribute("href", "http://example.org/b")
+
+
+def test_model_output_cannot_run_anything_or_load_pictures(page, pool_member):
+    nasty = (HOSTILE + "\n\n[click](javascript:alert) ![pic](https://example.com/x.png) [data](data:text/html,x)"
+             "\n\n```\n</code></pre><img src=x onerror=window.pwned=3>\n```\n" + ">" * 3000 + "\n" + "*a " * 3000)
+    asked = []
+    page.on("request", lambda request: asked.append(request.url))
+    answer = reply_to(page, pool_member, nasty)
+    expect(answer).to_contain_text(HOSTILE)
+    expect(answer).to_contain_text("[click](javascript:alert)")
+    assert page.evaluate("window.pwned") is None
+    assert page.locator("img, main script, iframe").count() == 0
+    assert [a.get_attribute("href") for a in answer.locator("a").all()] == ["https://example.com/x.png"]
+    assert all(url.startswith(pool_member.url) for url in asked)
