@@ -1,6 +1,8 @@
 """What this machine has: GPUs, memory, cable or Wi-Fi, power."""
 import re
 
+from pool.planner import Device
+
 # Memory bandwidth in GB/s from the makers' specifications: (desktop, laptop).
 _GEFORCE = {
     "5090": (1792, 896), "5080": (960, 896), "5070 ti": (896, 672), "5070": (672, 384), "5060 ti": (448, 448),
@@ -26,6 +28,12 @@ _OTHERS = {
     "8060s": 256, "890m": 120, "780m": 90, "680m": 90, "iris": 70, "uhd": 50,
     "arc(tm) graphics": 90, "arc graphics": 90, "radeon graphics": 60, "radeon(tm) graphics": 60,
 }
+_KINDS = {"cuda": "cuda", "mtl": "metal", "metal": "metal", "vulkan": "vulkan"}
+_SOFTWARE = ("llvmpipe", "swiftshader", "softpipe", "microsoft basic render")
+_INTEGRATED = re.compile(
+    r"iris|uhd graphics|hd graphics|arc(\(tm\))? graphics|radeon(\(tm\))? graphics|radeon \d{3}m\b|radeon 80[45]0s",
+    re.IGNORECASE,
+)
 _DEFAULT = {"cuda": 300, "metal": 100, "vulkan": 100, "cpu": 50}
 
 
@@ -42,3 +50,32 @@ def bandwidth_of(description: str, kind: str = "vulkan") -> float:
         if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text):
             return _OTHERS[name]
     return _DEFAULT[kind]
+
+
+def is_integrated(about: str, kind: str) -> bool:
+    """Whether a GPU uses the computer's own memory."""
+    return kind == "metal" or bool(_INTEGRATED.search(about))
+
+
+def devices_from(listed: list[tuple[str, str, int, int]]) -> list[tuple[Device, str]]:
+    """The GPUs worth using, each with its description, from llama.cpp's list.
+
+    Software renderers are ignored, a card offered by two backends is kept once, and a built-in
+    GPU is left out when there is a real card.
+    """
+    seen: dict[str, dict[str, list[tuple[Device, str]]]] = {}
+    for name, about, total, free in listed:
+        kind = _KINDS.get(name.rstrip("0123456789").lower())
+        if kind and not any(word in about.lower() for word in _SOFTWARE):
+            card = re.sub(r"\([^)]*\)|nvidia|\s", "", about.lower())
+            entry = (Device(name, kind, total, free, bandwidth_of(about, kind)), about)
+            seen.setdefault(card, {}).setdefault(kind, []).append(entry)
+    found = []
+    for backends in seen.values():
+        kept: list[tuple[Device, str]] = []
+        for kind in ("cuda", "metal", "vulkan"):
+            kept += backends.get(kind, [])[len(kept):]
+        found += kept
+    found.sort(key=lambda e: [n for n, *_ in listed].index(e[0].name))
+    cards = [e for e in found if not is_integrated(e[1], e[0].kind) or e[0].kind == "metal"]
+    return cards or found
