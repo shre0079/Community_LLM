@@ -175,7 +175,7 @@ class Gateway:
             return
         request = {
             **chat.request["engine"], "prompt": tokens, "n_predict": left, "id_slot": seat.number,
-            "stream": True, "return_tokens": True, "cache_prompt": True,
+            "stream": True, "return_tokens": True, "cache_prompt": seat.owner == chat.member_id,
         }
         async with contextlib.aclosing(line.engine.write(request)) as events:
             async for event in events:

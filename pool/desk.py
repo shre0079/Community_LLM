@@ -53,6 +53,7 @@ class Seat:
     number: int
     held: list[int] = field(default_factory=list)
     member_id: str | None = None  # who is using it now
+    owner: str | None = None  # whose chat it remembers. Nobody else's may build on that, or they could find out about it.
 
 
 @dataclass(eq=False)
@@ -148,7 +149,7 @@ class Desk:
             raise
 
     def give_back(self, seat: Seat, held: list[int] | None = None) -> None:
-        seat.member_id = None
+        seat.owner, seat.member_id = seat.member_id, None
         seat.held = held if held is not None else []
         self._serve()
 
@@ -180,7 +181,7 @@ class Desk:
         def cost(seat: Seat) -> float:
             line = seat.line
             busy = sum(s.member_id is not None for s in line.seats)
-            unread = len(waiter.tokens) - _common(seat.held, waiter.tokens)
+            unread = len(waiter.tokens) - (_common(seat.held, waiter.tokens) if seat.owner == waiter.member_id else 0)
             return unread * line.read_ms + REPLY_GUESS * line.ms * (1 + busy) + 0.001 * len(seat.held)
 
         lines = [
