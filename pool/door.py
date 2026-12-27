@@ -52,6 +52,7 @@ class Door:
         self._replies: dict[str, asyncio.Task] = {}  # by chat
         self._work: dict[str, set[asyncio.Task]] = defaultdict(set)  # everything being sent, by machine
         self._sockets: dict[str, web.WebSocketResponse] = {}
+        self._doubles: dict[str, list[float]] = defaultdict(list)
         self.app = web.Application(client_max_size=20_000_000, middlewares=[screen.explain])
         self.app.add_routes([
             web.get("/ca", self.authority), web.post("/join", self.join), web.post("/renew", self.renew),
@@ -119,6 +120,7 @@ class Door:
         ws = web.WebSocketResponse(heartbeat=6, max_msg_size=1 << 20)
         await ws.prepare(request)
         if old := self._sockets.get(member.id):
+            self._replaced(member)
             asyncio.create_task(old.close())
         self._sockets[member.id] = ws
         station: Station | None = None
@@ -153,6 +155,14 @@ class Door:
             if station:
                 self.m.left(station)
         return ws
+
+    def _replaced(self, member: Member) -> None:
+        """A machine connected while its last connection was still open. Often, that means there are two of it."""
+        now = time.monotonic()
+        times = self._doubles[member.id] = [t for t in self._doubles[member.id] if now - t < 60] + [now]
+        if len(times) == 4:
+            self.m.store.log("warning", f"{member.name} seems to run on two computers. If its folder was copied, "
+                             "delete the copy and join again from there.", member.id)
 
     def _update(self, station: Station, details: dict) -> None:
         before = station.available, station.hardware.link
