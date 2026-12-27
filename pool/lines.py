@@ -112,10 +112,10 @@ class Lines:
         self._changed = asyncio.Event()
 
     def use(self, model: Model | None) -> None:
-        self.model, self.error, self._extra = model, None, 0
-        self.desk.model = model.sha256 if model else ""
-        if not model:
-            self.desk.send_away("The manager stopped the model.")
+        if model != self.model:  # else its lines can go on
+            self.model, self._extra = model, 0
+        self.error = None
+        self.desk.use(model.sha256 if model else "")
         self._failures.clear()
         self._rest_until.clear()
         self.poke()

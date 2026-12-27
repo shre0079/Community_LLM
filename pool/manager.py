@@ -65,7 +65,8 @@ class Manager:
         ]
         self.links = self.contexts[1]
         self.stations: dict[str, Station] = {}
-        self.gateway = Gateway(self.store, Desk())
+        chosen = self.store.get("model")
+        self.gateway = Gateway(self.store, Desk(None if chosen else ""))
         self.lines = Lines(self.gateway.desk, self.stations, self._open_engine, self.store.log)
         self.door = Door(self)
         self.model: Model | None = None
@@ -263,6 +264,8 @@ class Manager:
             if self.store.get("next_model") == choice:
                 self.store.put("next_model", None)
             self.store.log("model", f"{fetching.name} can't be used: {e}")
+            if not self.model:
+                self.gateway.desk.use("")
             return
         self.model, self.fetching = model, None
         self.store.put("model", choice)

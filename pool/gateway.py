@@ -79,7 +79,6 @@ class Gateway:
     async def start(self, member_id: str, body: dict) -> Chat:
         """Checks a request and turns it into tokens. Waits until some line is there to do it."""
         request = _engine_request(body)
-        self._check_possible(request["private"])
         chat = Chat(uuid.uuid4().hex, member_id, request)
         self.chats[chat.id] = chat
         try:
@@ -135,11 +134,9 @@ class Gateway:
         try:
             while not chat.finish:
                 chat.state, chat.line_id = "waiting", None
-                seat = await self.desk.take(chat.member_id, chat.tokens, chat.request["private"])
+                seat = await self.desk.take(chat.member_id, chat.tokens, chat.request["private"], chat.request["model"])
                 try:
                     chat.line_id, chat.state = seat.line.id, "reading"
-                    if seat.line.model != chat.request["model"]:
-                        raise BadRequest(OTHER_MODEL)
                     async with contextlib.aclosing(self._write_on(seat, chat)) as pieces:
                         async for text in pieces:
                             yield text
