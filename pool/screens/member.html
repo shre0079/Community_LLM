@@ -93,7 +93,9 @@ textarea{flex:1;font:16px/1.45 Inter,system-ui,sans-serif;min-height:52px;max-he
 <label class="sr" for="message">Your message</label>
 <textarea id="message" rows="2" placeholder="Write a message"></textarea>
 <button id="send">Send</button>
+<button type="button" id="stop" class="bad" hidden>Stop</button>
 </div>
+<button type="button" class="quiet" id="new" style="margin-top:8px">New chat</button>
 </form>
 </section>
 </main>
@@ -212,7 +214,7 @@ async function ask(text) {
   follow(true);
   running = { abort: new AbortController(), reply };
   busy(true);
-  let frame = 0, failed = "";
+  let frame = 0, failed = "", stopped = false;
   const draw = () => { frame = 0; const was = atBottom(); showAnswer(reply); follow(was); };
   try {
     const answer = await fetch("/v1/chat/completions", { method: "POST", signal: running.abort.signal,
@@ -231,20 +233,23 @@ async function ask(text) {
     });
     if (!done) failed = "The reply was cut off.";
   } catch (error) {
-    if (error.name !== "AbortError") {
+    if (error.name === "AbortError") stopped = true;
+    else {
       failed = error instanceof TypeError || error instanceof SyntaxError ? "The reply was cut off." : error.message;
     }
   }
   cancelAnimationFrame(frame);
-  finish(reply, question, failed);
+  finish(reply, question, failed, stopped);
 }
 function received(reply, delta) {
   if (typeof delta.content === "string") reply.content += delta.content;
 }
-function finish(reply, question, failed) {
+function finish(reply, question, failed, stopped) {
+  if (running && running.reply !== reply || !reply.node.isConnected) return; // a new chat was started
   const was = atBottom();
   showAnswer(reply);
   if (failed) note(reply, failed);
+  if (stopped) reply.node.append(el("p", { class: "soft" }, "You stopped this reply."));
   if (reply.content) turns.push({ role: "assistant", content: reply.content });
   else {
     // Nothing came back: leave the question out of the history and give it back to edit.
@@ -253,10 +258,25 @@ function finish(reply, question, failed) {
   }
   running = null;
   busy(false);
-  setText($("announce"), failed || "Reply finished");
+  setText($("announce"), failed || (stopped ? "Reply stopped" : "Reply finished"));
   follow(was);
 }
-function busy(on) { $("send").hidden = on; }
+function busy(on) {
+  const focused = document.activeElement === $("send") || document.activeElement === $("stop");
+  $("send").hidden = on;
+  $("stop").hidden = !on;
+  if (focused) $(on ? "stop" : "message").focus();
+}
+$("stop").addEventListener("click", () => { if (running) running.abort.abort(); });
+$("new").addEventListener("click", () => {
+  if (running) running.abort.abort();
+  turns = [];
+  running = null;
+  for (const node of $("log").querySelectorAll(".msg")) node.remove();
+  $("empty").hidden = false;
+  busy(false);
+  $("message").focus();
+});
 $("composer").addEventListener("submit", event => {
   event.preventDefault();
   const text = $("message").value.trim();

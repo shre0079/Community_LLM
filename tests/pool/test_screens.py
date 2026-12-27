@@ -523,3 +523,30 @@ def test_chat_waits_for_a_model_and_keeps_what_was_typed(page, pool_member):
     expect(page.locator("#chat")).to_be_hidden()
     pool_member.state["manager_online"] = True
     expect(page.get_by_label("Your message")).to_have_value("half typed")
+
+
+def test_stop_ends_the_reply_and_keeps_what_arrived(page, pool_member):
+    pool_member.replies = [[("say", "Partly "), ("wait", 20), ("say", "never")], [("say", "ok")]]
+    open_member(page, pool_member)
+    say(page, "Hi")
+    expect(page.locator(".msg.assistant .answer")).to_have_text("Partly")
+    page.get_by_role("button", name="Stop").click()
+    expect(page.get_by_text("You stopped this reply.")).to_be_visible()
+    expect(page.get_by_role("button", name="Send")).to_be_visible()
+    assert pool_member.stopped.wait(3), "the server was not hung up on"
+    say(page, "More")
+    expect(page.locator(".msg.assistant .answer").nth(1)).to_have_text("ok")
+    assert [m["content"] for m in pool_member.called("/v1/chat/completions")[1]["messages"]] == ["Hi", "Partly ", "More"]
+
+
+def test_new_chat_forgets_the_old_one(page, pool_member):
+    pool_member.replies = [[("say", "old"), ("wait", 20)], [("say", "fresh")]]
+    open_member(page, pool_member)
+    say(page, "Hi")
+    expect(page.locator(".msg.assistant .answer")).to_have_text("old")
+    page.get_by_role("button", name="New chat").click()
+    expect(page.locator(".msg")).to_have_count(0)
+    expect(page.get_by_label("Your message")).to_have_value("")
+    say(page, "Again")
+    expect(page.locator(".msg.assistant .answer")).to_have_text("fresh")
+    assert pool_member.called("/v1/chat/completions")[1]["messages"] == [{"role": "user", "content": "Again"}]
