@@ -33,6 +33,15 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:14px}
 .card.waiting{border-color:var(--coral);background:var(--panel)}
 .code{font:700 clamp(44px,12vw,60px)/1.1 "Inter Tight",Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.04em;margin:6px 0;white-space:nowrap}
+.mapbox{background:var(--green);border-radius:10px;padding:10px}
+#map{display:block;width:100%;overflow:visible}
+#map text{fill:#e6f5c8;font:600 14px Inter,system-ui,sans-serif;pointer-events:none}
+#map .sub{font-weight:400;font-size:12px;fill:#c4dab5}
+#map .node{transition:transform .7s ease}
+#map .node rect{fill:#0a574b;stroke:#e6f5c8;stroke-width:1.5;transition:width .7s ease,fill .4s,stroke .4s}
+#map .node.lead rect{stroke-width:3}
+#map .hub{fill:#e6f5c8}#map .hub-text{fill:#00352d}
+#map .link{fill:none;stroke:#e6f5c8;stroke-width:4;transition:stroke .4s}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -54,6 +63,14 @@ input,select{background:var(--bg);color:var(--ink);border:2px solid var(--rule);
 <section id="waiting" aria-labelledby="waiting-title" hidden>
 <h2 id="waiting-title">Waiting to join</h2>
 <div class="cards" id="waiting-list"></div>
+</section>
+<section aria-labelledby="map-title">
+<h2 id="map-title">Pool map</h2>
+<p class="soft" id="map-summary"></p>
+<div class="mapbox"><svg id="map" role="group" aria-label="Pool map" height="60">
+<rect class="hub" x="0" y="0" height="40" width="100%" rx="6"/><text class="hub-text" x="14" y="25" id="hub-text">Manager app</text>
+<g id="map-links"></g><g id="map-labels"></g><g id="map-nodes"></g>
+</svg></div>
 </section>
 </main>
 <script nonce="__NONCE__">
@@ -162,6 +179,87 @@ renderers.push(s => {
     setText(card.querySelector(".code"), m.code);
   });
 });
+function svg(tag, attrs, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attrs || {})) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+}
+function set(node, attrs) {
+  for (const [name, value] of Object.entries(attrs)) {
+    if (node.getAttribute(name) !== String(value)) node.setAttribute(name, value);
+  }
+}
+const clip = (text, width, letter = 8) => {
+  const room = Math.floor(width / letter);
+  return text.length <= room ? text : room < 2 ? "" : text.slice(0, room - 1) + "…";
+};
+const count = (n, word) => n + " " + word + (n === 1 ? "" : "s");
+const LINE_WORDS = { ready: "serving", loading: "loading", draining: "finishing, then closing", failed: "stopped" };
+function share(line, stage) {
+  const all = line.stages.reduce((sum, s) => sum + s.layers, 0);
+  return all ? stage.layers / all : 0;
+}
+
+// Where everything goes, in screen pixels.
+function layout(s, width) {
+  const lines = [], nodes = [], labels = [];
+  const members = new Map(s.members.map(m => [m.id, m]));
+  let y = 52;
+  for (const line of s.lines) {
+    labels.push({ key: "line" + line.id, x: 28, y: y + 16, text: "Line " + line.id + " · " + LINE_WORDS[line.state] });
+    const top = y + 30, gap = 6, room = width - 28 - gap * (line.stages.length - 1);
+    let x = 28;
+    for (const stage of line.stages) {
+      const part = share(line, stage), w = Math.max(room * part, 4), m = members.get(stage.member);
+      const percent = Math.round(part * 100) + "%";
+      nodes.push({ id: stage.member, x, y: top, w, name: stage.name, kind: stage.role,
+        sub: stage.role === "lead" && w > 76 ? percent + " · leads" : percent,
+        title: stage.name + ": " + percent + " of the model" + (stage.role === "lead" ? ", leads the line" : ""),
+        offline: !!m && !m.online });
+      x += w + gap;
+    }
+    lines.push({ id: line.id, state: line.state, progress: line.progress, mid: top + 26, top, end: x - gap });
+    y = top + 68;
+  }
+  return { lines, nodes, labels, height: y };
+}
+function drawNode() {
+  return svg("g", { class: "node" }, svg("title"), svg("rect", { height: 52, rx: 8 }),
+    svg("text", { class: "label", x: 8, y: 22 }), svg("text", { class: "sub", x: 8, y: 41 }));
+}
+function updateNode(g, n) {
+  g.style.transform = "translate(" + n.x + "px," + n.y + "px)";
+  set(g, { "data-member": n.id });
+  g.setAttribute("class", "node " + n.kind + (n.offline ? " offline" : ""));
+  const rect = g.querySelector("rect");
+  set(rect, { width: n.w });
+  rect.style.width = n.w + "px";
+  setText(g.querySelector("title"), n.title + (n.offline ? " (offline)" : ""));
+  setText(g.querySelector(".label"), clip(n.name, n.w - 14));
+  setText(g.querySelector(".sub"), n.w >= 36 ? clip(n.sub, n.w - 10, 6.6) : "");
+}
+function drawMap(s) {
+  const map = $("map"), width = map.clientWidth;
+  if (!width) return;
+  const plan = layout(s, width);
+  map.setAttribute("height", plan.height);
+  keyed($("map-links"), plan.lines, l => l.id, () => svg("path", { class: "link" }), (path, l) => {
+    path.setAttribute("class", "link " + l.state);
+    set(path, { d: "M10 40V" + l.mid + "H" + l.end });
+  });
+  keyed($("map-labels"), plan.labels, l => l.key, () => svg("text"), (text, l) => {
+    set(text, { x: l.x, y: l.y });
+    setText(text, l.text);
+  });
+  keyed($("map-nodes"), plan.nodes, n => n.id, drawNode, updateNode);
+  const chats = s.lines.reduce((sum, line) => sum + line.chats, 0);
+  const summary = [count(s.lines.length, "line"), count(s.members.filter(m => m.online).length, "machine") + " online", count(chats, "chat")];
+  setText($("map-summary"), summary.join(" · "));
+  map.setAttribute("aria-label", "Pool map: " + summary.join(", "));
+}
+renderers.push(drawMap);
+new ResizeObserver(() => { if (state) drawMap(state); }).observe($("map"));
 // start
 addEventListener("hashchange", login);
 login();

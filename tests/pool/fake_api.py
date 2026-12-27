@@ -35,6 +35,15 @@ def member(id: str, name: str, **changes) -> dict:
             "line": None, "role": "spare", "warn": None, **changes}
 
 
+def line(id: int, *stages: tuple[str, str, int], **changes) -> dict:
+    """A line from (member id, name, layers) stages; the last one leads."""
+    return {"id": id, "state": "ready", "progress": 1.0, "ms_estimate": 22.0, "ms_measured": 24.1,
+            "first_word_ms": 400, "chats": 0, **changes,
+            "stages": [{"member": m, "name": n, "layers": layers,
+                        "role": "lead" if i == len(stages) - 1 else "helper"}
+                       for i, (m, n, layers) in enumerate(stages)]}
+
+
 class Fake:
     """One fake app. Change `state` at any time; `posts` records every POST it got."""
 

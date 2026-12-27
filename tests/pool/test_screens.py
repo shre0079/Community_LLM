@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from fake_api import TOKEN, Manager, member, pending
+from fake_api import TOKEN, Manager, line, member, pending
 
 sync_api = pytest.importorskip("playwright.sync_api")
 expect = sync_api.expect
@@ -93,3 +93,24 @@ def test_manager_shows_why_a_change_failed(page, manager):
     page.get_by_role("button", name="Accept").click()
     expect(page.get_by_role("alert")).to_have_text("That machine stopped waiting")
     expect(page.get_by_role("button", name="Accept")).to_be_enabled()
+
+
+def two_machine_pool(manager):
+    manager.state["members"] = [member("a", "Asha's laptop", line=1, role="helper"),
+                                member("b", "Ben's PC", line=1, role="lead")]
+    manager.state["lines"] = [line(1, ("a", "Asha's laptop", 10), ("b", "Ben's PC", 30))]
+
+
+def node(page, id):
+    return page.locator(f'#map .node[data-member="{id}"]')
+
+
+def test_map_draws_each_machines_share_of_a_line_to_scale(page, manager):
+    two_machine_pool(manager)
+    open_manager(page, manager)
+    expect(page.locator("#map")).to_contain_text("Line 1 · serving")
+    expect(node(page, "a")).to_contain_text("25%")
+    expect(node(page, "b")).to_contain_text("75% · leads")
+    narrow, wide = (float(node(page, id).locator("rect").get_attribute("width")) for id in "ab")
+    assert wide / narrow == pytest.approx(3, rel=0.02)
+    expect(page.locator("#map-summary")).to_have_text("1 line · 2 machines online · 0 chats")
