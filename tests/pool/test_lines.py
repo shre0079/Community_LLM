@@ -28,7 +28,7 @@ def model(size_gb=8.0, name="m", layers=8):
 
 class FakeLink:
     def __init__(self):
-        self.asked, self.trouble, self.gate = [], {}, asyncio.Event()
+        self.asked, self.trouble, self.gate, self.unreachable = [], {}, asyncio.Event(), None
         self.gate.set()
 
     async def ask(self, question, timeout=30, **details):
@@ -37,7 +37,8 @@ class FakeLink:
             await self.gate.wait()
         if question in self.trouble:
             raise RemoteError(self.trouble[question])
-        return {"key": "k"} if question == "start_lead" else None
+        if question == "start_lead":
+            return {"unreachable": self.unreachable} if self.unreachable else {"key": "k"}
 
     def questions(self):
         return [q for q, _ in self.asked]
@@ -227,3 +228,70 @@ async def test_trust_needs_every_machine_of_the_line(pool):
     b.trusted = True
     pool.lines.retrust()
     assert line.trusted
+
+
+async def test_a_helper_its_lead_cannot_reach_is_named_and_left_out(pool, monkeypatch):
+    a, b = pool.add("a", 6.5), pool.add("b", 6.5)
+    a.link.unreachable, b.link.unreachable = "b", "a"
+    pool.lines.use(model())
+    await pool.until(lambda: len(pool.notes) >= 2)
+    blamed = pool.notes[0][0]
+    other = "b" if blamed == "a" else "a"
+    assert pool.notes[0] == f"{blamed}: {other} can't reach port 7444 on this machine. Allow it through its firewall."
+
+
+async def test_a_helper_that_goes_quiet_is_replaced_after_three_misses(pool):
+    pool.add("a", 6.5), pool.add("b", 6.5)
+    pool.lines.use(model())
+    await pool.until(lambda: pool.ready())
+    (r,) = pool.lines.running.values()
+    helper, lead = r.stations
+    for times in ({helper.id: None}, {helper.id: None}, {helper.id: 0.3}, {helper.id: None}, {helper.id: None},
+                  {"stranger": None}, {lead.id: None}):
+        pool.lines.peers(lead, times)
+    pool.lines.peers(helper, {helper.id: None})  # only the lead's word counts
+    assert r.state == "ready"
+    pool.lines.peers(lead, {helper.id: None})
+    assert r.state == "draining" and pool.lines.error.startswith(f"{helper.id}: {lead.id} can't reach")
+
+
+async def test_an_engine_that_hangs_is_replaced(pool, monkeypatch):
+    a = pool.add("a")
+    pool.lines.use(model())
+    await pool.until(lambda: pool.ready())
+    (old,) = pool.desk.lines.values()
+    old.stuck = True
+    pool.lines.poke()
+    await pool.until(lambda: pool.ready() and old.id not in pool.lines.running)
+    assert a.link.questions() == ["start_lead", "stop_line", "start_lead"]
+    (line,) = pool.desk.lines.values()
+    line.down, line.down_since = True, time.monotonic() - lines.DOWN_LIMIT + 60
+    pool.lines.poke()
+    await asyncio.sleep(0.1)
+    assert line.id in pool.lines.running  # it may still come back
+    line.down_since -= 61
+    pool.lines.poke()
+    await pool.until(lambda: line.id not in pool.lines.running)
+
+
+async def test_choosing_the_same_model_again_keeps_the_copies(pool):
+    pool.add("a")
+    pool.lines.use(model())
+    await pool.until(lambda: pool.ready())
+    kept = list(pool.lines.running)
+    pool.lines.use(model())
+    await asyncio.sleep(0.1)
+    assert list(pool.lines.running) == kept and pool.ready() == [["a"]]
+
+
+async def test_a_machine_that_failed_is_counted_on_for_less(pool):
+    """Its free memory may be less than it says, so the same plan would only fail again."""
+    a = pool.add("a", 10)
+    a.link.trouble["start_lead"] = "out of memory"
+    pool.lines.use(model())
+    await pool.until(lambda: pool.lines._failures.get("a") == 2)
+    assert pool.lines._careful(a).devices[0].free == int(10 * GB * 0.9**2)
+    pool.lines._rest_until.clear()
+    pool.lines.poke()
+    await asyncio.sleep(0.1)
+    assert a.link.questions().count("start_lead") == 2  # now the model does not fit it any more
