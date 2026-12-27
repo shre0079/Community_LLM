@@ -519,6 +519,8 @@ class Lead:
     async def start(self, args_for_port: Callable[[int], list[str]]) -> int:
         self.port = _free_port()
         argv = [str(self.bin_dir / _program("llama-server")), *args_for_port(self.port)]
+        if "--slot-save-path" in argv:  # llama-server refuses a folder that is not there
+            Path(argv[argv.index("--slot-save-path") + 1]).mkdir(mode=0o700, parents=True, exist_ok=True)
         extra = {"LLAMA_API_KEY": self.api_key, "GGML_RPC_NO_RDMA": "1", "GGML_NO_BACKTRACE": "1",
                  "LLAMA_CACHE": str(self.workdir / "cache")}
         self._child = _Child(argv, _environment(self.bin_dir, extra), self.workdir / "lead.log")

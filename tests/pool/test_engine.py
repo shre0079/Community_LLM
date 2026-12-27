@@ -563,3 +563,64 @@ def test_every_flag_exists_in_llama_server(engine_dir):
     used = set(options(args_for(line_of([[6]], [6]), ["CPU"], model_info())))
     used |= set(options(args_for(line_of([], [12], spill=3), ["CUDA0"], model_info())))
     assert used <= known, used - known
+
+
+PROMPT = [(i * 37) % 250 + 1 for i in range(100)]
+
+
+class Running:
+    """A real lead with its real helpers, the way an agent starts them."""
+
+    def __init__(self, engine_dir, folder, model, helpers=(), lead=12, via=None, extra=()):
+        self.engine_dir, self.folder, self.model, self.via, self.extra = engine_dir, folder, model, via, list(extra)
+        self.line = line_of([[n] for n in helpers], [lead])
+        self.helpers = [engine.Helper(engine_dir, folder / f"helper{i}") for i in range(len(helpers))]
+        self.lead = engine.Lead(engine_dir, folder / "lead")
+
+    async def __aenter__(self):
+        try:
+            ports = [await h.start() for h in self.helpers]
+            if self.via:
+                ports = [await self.via(p) for p in ports]
+            counts = [1] * len(ports)
+            self.port = await self.lead.start(lambda port: engine.lead_args(
+                self.model, self.line, ["CPU"], counts, ports, model_info(), 512, 1, port, self.folder / "slots"
+            ) + self.extra)
+            await self.lead.wait_ready(60)
+        except BaseException:
+            await self.__aexit__()
+            raise
+        return self
+
+    async def __aexit__(self, *error):
+        await self.lead.stop()
+        for helper in self.helpers:
+            await helper.stop()
+
+    async def post(self, path: str, body: dict) -> dict:
+        headers = {"Authorization": f"Bearer {self.lead.api_key}"}
+        async with aiohttp.ClientSession() as session:
+            async with session.post(f"http://127.0.0.1:{self.port}{path}", json=body, headers=headers) as r:
+                r.raise_for_status()
+                return await r.json()
+
+    async def words(self, prompt: list[int], count: int, reuse: bool = True) -> list[int]:
+        reply = await self.post("/completion", {"prompt": prompt, "n_predict": count, "temperature": 0, "id_slot": 0,
+                                                "cache_prompt": reuse, "return_tokens": True, "ignore_eos": True})
+        return reply["tokens"]
+
+
+@pytest.fixture
+async def whole(engine_dir, tiny_model, tmp_path):
+    """Greedy words of the model on one machine."""
+    async with Running(engine_dir, tmp_path, tiny_model) as run:
+        yield await run.words(PROMPT, 32)
+
+
+async def test_split_over_two_helpers_writes_the_same_words(engine_dir, tiny_model, tmp_path, whole):
+    async with Running(engine_dir, tmp_path, tiny_model, helpers=(5, 3), lead=4, extra=["-lv", "5"]) as run:
+        assert await run.words(PROMPT, 32) == whole
+    log = "".join(p.read_text() for p in (tmp_path / "lead").glob("lead.log*"))
+    found = dict(re.findall(r"load_tensors: layer +(\d+) assigned to device ([A-Za-z]+\d*)", log))
+    layers = [found[str(i)] for i in range(12)]
+    assert layers == ["CPU"] * 4 + ["RPC0"] * 5 + ["RPC1"] * 3
