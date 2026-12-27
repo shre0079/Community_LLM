@@ -653,3 +653,63 @@ def test_other_tools_are_given_the_local_address(page, pool_member):
     page.get_by_role("button", name="Copy address").click()
     expect(page.get_by_role("button", name="Copied")).to_be_visible()
     assert page.evaluate("navigator.clipboard.readText()") == address
+
+
+LONG_REPLY = ("Here is a plan.\n\n- Keep it short\n- **Measure** first\n\n```python\n" + "value = compute(" + "x" * 160
+              + ")\n```\nSee https://example.com/" + "a" * 120)
+
+
+def test_member_fits_narrow_and_wide_screens(page, pool_member):
+    pool_member.state.update(warn="On battery", pool="Priyanka's very long named research lab pool")
+    pool_member.replies = [[("think", "Hmm."), ("say", LONG_REPLY)]]
+    open_member(page, pool_member)
+    say(page, "Please " + "z" * 150)
+    expect(page.locator("#announce")).to_have_text("Reply finished")
+    page.get_by_text("Use it in other tools").click()
+    assert_no_sideways_scroll(page)
+    assert_big_targets(page)
+    pool_member.state["status"] = "pending"
+    expect(page.locator("#pane-pending")).to_be_visible()
+    assert_no_sideways_scroll(page)
+
+
+def test_member_treats_every_name_as_plain_text(page, pool_member):
+    pool_member.state.update(pool=HOSTILE, name=HOSTILE, summary=HOSTILE, warn=HOSTILE, code=HOSTILE,
+                             model={"name": HOSTILE, "state": "ready"})
+    open_member(page, pool_member)
+    expect(page.locator("#strip")).to_contain_text(HOSTILE)
+    assert page.evaluate("window.pwned") is None
+    assert page.locator("img, main script").count() == 0
+    assert_no_sideways_scroll(page)
+
+
+def test_member_recovers_after_the_app_was_away_and_keeps_typing(page, pool_member):
+    page.allowed_errors += ["Failed to load resource", "ERR_CONNECTION"]
+    open_member(page, pool_member)
+    box = page.get_by_label("Your message")
+    box.fill("a long thought")
+    box.focus()
+    pool_member.stop()
+    expect(page.locator("#away")).to_be_visible()
+    pool_member.start()
+    expect(page.locator("#away")).to_be_hidden()
+    expect(box).to_have_value("a long thought")
+    expect(box).to_be_focused()
+
+
+def test_member_can_chat_with_the_keyboard(page, pool_member):
+    pool_member.replies = [[("say", "Partly"), ("wait", 20)]]
+    open_member(page, pool_member)
+    box = page.get_by_label("Your message")
+    box.fill("line one")
+    box.press("Shift+Enter")
+    box.press_sequentially("line two")
+    page.keyboard.press("Tab")
+    expect(page.get_by_role("button", name="Send")).to_be_focused()
+    page.keyboard.press("Enter")
+    stop = page.get_by_role("button", name="Stop")
+    expect(stop).to_be_focused()
+    assert stop.evaluate("e => getComputedStyle(e).outlineStyle") == "solid"
+    page.keyboard.press("Enter")
+    expect(box).to_be_focused()
+    assert pool_member.called("/v1/chat/completions")[0]["messages"][0]["content"] == "line one\nline two"
