@@ -19,6 +19,7 @@ LOAD_LIMIT = 2 * 3600
 SETTLE = 1.5  # seconds after a machine arrives, in case others are about to
 CROWDED = 10  # seconds someone waits for a seat before another copy is started
 STEADY = 300  # seconds a line must work before earlier failures of its machines are forgotten
+DOWN_LIMIT = 20  # seconds an engine may fail to answer before its line is replaced
 ROUND = 100_000_000  # free memory changes smaller than this are not worth a new plan
 
 
@@ -142,14 +143,16 @@ class Lines:
 
     async def arrange(self) -> None:
         """Ends lines that cannot go on and starts new ones where they fit."""
+        model, now = self.model, time.monotonic()
         for r in [r for r in self.running.values() if r.state != "draining"]:
             if any(self.stations.get(s.id) is not s for s in r.stations):
                 self._end(r, 0)
             elif r.model is not self.model:
                 self._end(r, self.drain_limit if self.model else 0)
+            elif r.desk and (r.desk.stuck or (r.desk.down and now - r.desk.down_since > DOWN_LIMIT)):
+                self._blame(r, r.stations[-1], "The engine stopped answering.")
             elif not all(self._fits(s, r) for s in r.stations):
                 self._end(r, self.drain_limit)
-        model, now = self.model, time.monotonic()
         if not model or any(now - s.since < SETTLE for s in self.stations.values()):
             return
         kept = [r for r in self.running.values() if r.state != "draining"]

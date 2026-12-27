@@ -59,16 +59,17 @@ class Gateway:
         self.recheck_s = 0.5
         self._checks: set[asyncio.Task] = set()
 
-    def _doubt(self, line: ServingLine) -> None:
-        """Offers a line that failed to nobody until it answers again."""
+    def _doubt(self, line: ServingLine, why: LineLost) -> None:
+        """Offers a line that failed to nobody until it answers again. One that is stuck gets replaced."""
+        line.stuck = line.stuck or isinstance(why, Stuck)
         if not line.down:
-            line.down = True
+            line.down, line.down_since = True, self._clock()
             task = asyncio.create_task(self._recheck(line))
             self._checks.add(task)
             task.add_done_callback(self._checks.discard)
 
     async def _recheck(self, line: ServingLine) -> None:
-        while self.desk.lines.get(line.id) is line:
+        while self.desk.lines.get(line.id) is line and not line.stuck:
             await asyncio.sleep(self.recheck_s)
             if await line.engine.healthy():
                 line.down = False
@@ -146,7 +147,7 @@ class Gateway:
                         return
                 except LineLost as e:
                     if not seat.line.leaving:
-                        self._doubt(seat.line)
+                        self._doubt(seat.line, e)
                     chat.moves += 1
                     if chat.moves > MOVES_LIMIT:
                         raise LineLost(f"This reply was stopped after {chat.moves} lines failed: {e}") from e

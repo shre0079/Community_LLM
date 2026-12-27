@@ -19,6 +19,8 @@ class ServingLine:
     model: str = ""
     leaving: bool = False
     down: bool = False  # stopped answering, and not checked yet
+    down_since: float = 0.0
+    stuck: bool = False  # its engine runs but does no work, so it has to be replaced
     seats: list["Seat"] = field(default_factory=list)
     first_word_ms: float | None = None
     measured_ms: float | None = None
