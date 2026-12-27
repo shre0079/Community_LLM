@@ -286,3 +286,13 @@ async def test_a_reply_is_not_continued_by_another_model(gate):
     with pytest.raises(BadRequest, match="changed the model"):
         async for _ in gate.write(chat):
             pass
+
+
+async def test_a_private_chat_never_waits_for_trust_that_nobody_has(gate):
+    gate.desk.open(line(1), 1)
+    with pytest.raises(BadRequest, match="trusted"):
+        await gate.start("ann", ask(private=True))
+    gate.desk.open(line(2, trusted=True, ms=99), 1)
+    chat = await gate.start("ann", ask(private=True))
+    async for _ in gate.write(chat):
+        assert chat.line_id == 2

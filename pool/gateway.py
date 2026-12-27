@@ -13,6 +13,10 @@ from pool.store import Store
 
 MOVES_LIMIT = 6
 NO_MODEL = "The manager has not started a model yet."
+NO_TRUSTED = (
+    "None of the machines running the model is marked as trusted. "
+    "Ask the manager to trust one, or turn Private chat off."
+)
 OTHER_MODEL = "The manager changed the model while this was being written. Please ask again."
 UNKNOWN = -1  # stands for a token whose ID llama-server did not tell us
 PASS_ON = (
@@ -73,9 +77,8 @@ class Gateway:
 
     async def start(self, member_id: str, body: dict) -> Chat:
         """Checks a request and turns it into tokens. Waits until some line is there to do it."""
-        if not self.desk.model:
-            raise LineLost(NO_MODEL)
         request = _engine_request(body)
+        self._check_possible(request["private"])
         chat = Chat(uuid.uuid4().hex, member_id, request)
         self.chats[chat.id] = chat
         try:
@@ -90,6 +93,13 @@ class Gateway:
         except BaseException:
             self.chats.pop(chat.id, None)
             raise
+
+    def _check_possible(self, private: bool) -> None:
+        """Raises if waiting for a line would be pointless."""
+        if not self.desk.model:
+            raise LineLost(NO_MODEL)
+        if private and self.desk.lines and not any(line.trusted for line in self.desk.lines.values()):
+            raise BadRequest(NO_TRUSTED)
 
     async def _read_request(self, chat: Chat, conversation: dict) -> int:
         """Fills in the prompt, asking any line. Returns the longest chat that line takes."""
@@ -200,9 +210,8 @@ class Gateway:
 
     async def tools(self, member_id: str, body: dict) -> AsyncIterator[bytes]:
         """Requests with tools use llama-server's own format. They can start again, but not continue half-way."""
-        if not self.desk.model:
-            raise LineLost(NO_MODEL)
         chat = Chat(uuid.uuid4().hex, member_id, {"private": bool(body.get("private"))})
+        self._check_possible(chat.request["private"])
         self.chats[chat.id] = chat
         body = {k: v for k, v in body.items() if k not in ("private", "id_slot", "model")}
         started = False
