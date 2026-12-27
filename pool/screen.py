@@ -1,10 +1,13 @@
 """Serves a screen to browsers on this computer only, and keeps other web pages away from it."""
 import json
 import secrets
+import ssl
 from collections.abc import Awaitable, Callable
 from importlib.resources import files
 
 from aiohttp import web
+
+from pool.gate import Gate
 
 POLICY = (
     "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; connect-src 'self'; img-src data:; "
@@ -63,13 +66,35 @@ async def read_json(request: web.Request) -> dict:
     return body
 
 
-async def listen(app: web.Application, host: str, port: int, ssl_context=None) -> web.AppRunner:
-    """Starts serving. Work for someone who hangs up is cancelled."""
-    runner = web.AppRunner(app, access_log=None, shutdown_timeout=1, handler_cancellation=True)
-    await runner.setup()
+class Listener:
+    """A running web server."""
+
+    def __init__(self, app: web.Application):
+        # Work for someone who hangs up is cancelled.
+        self._runner = web.AppRunner(app, access_log=None, shutdown_timeout=1, handler_cancellation=True)
+        self._gate: Gate | None = None
+
+    async def start(self, host: str, port: int, context: ssl.SSLContext | None) -> None:
+        await self._runner.setup()
+        if context:
+            self._gate = Gate(context, self._runner.server)
+            self.port = await self._gate.start(host, port)
+        else:
+            await web.TCPSite(self._runner, host, port).start()
+            self.port = self._runner.addresses[0][1]
+
+    async def cleanup(self) -> None:
+        if self._gate:
+            await self._gate.close()
+        await self._runner.cleanup()
+
+
+async def listen(app: web.Application, host: str, port: int, context: ssl.SSLContext | None = None) -> Listener:
+    """Serves on this port, encrypted if there is a TLS context."""
+    listener = Listener(app)
     try:
-        await web.TCPSite(runner, host, port, ssl_context=ssl_context).start()
+        await listener.start(host, port, context)
     except OSError as e:
-        await runner.cleanup()
+        await listener._runner.cleanup()
         raise Problem(f"Port {port} is not free: {e.strerror or e}. Close the other program or choose another port.") from e
-    return runner
+    return listener
