@@ -174,3 +174,14 @@ def test_laptop_with_spill_matches_published_measurement():
     (line,) = plan([laptop], Q4, CTX, SLOTS).lines
     assert line.spill > 0
     near("8 GB RTX laptop + 32 GB RAM", line.ms, 32.8)
+
+
+def test_running_lines_are_never_changed():
+    old = plan([machine("a", 8, 100), machine("b", 8, 100)], small()).lines
+    better = [machine("c", 24, 900), machine("d", 24, 900)]
+    pool = [machine("a", 8, 100), machine("b", 8, 100), *better]
+    result = plan(pool, small(), keep=old)
+    assert result.lines[0] is old[0] and [line.machines for line in result.lines[1:]] == [("c",)]
+    assert result.spare == ("d",)
+    full = plan(pool, small(), keep=result.lines)
+    assert full.lines == result.lines

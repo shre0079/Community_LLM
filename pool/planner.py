@@ -201,16 +201,21 @@ def _line(group: tuple[Machine, ...], info: ModelInfo, ctx: int, slots: int) -> 
 
 def plan(
     machines: list[Machine], info: ModelInfo, ctx: int = 32768, slots: int = 2, copies: int = 2,
+    keep: tuple[Line, ...] = (),
 ) -> Plan:
-    """Up to `copies` lines on separate machines: as many as fit, each as fast as possible."""
-    free = [m for m in machines if m.devices]
+    """Up to `copies` lines on separate machines: as many as fit, each as fast as possible.
+
+    Lines in `keep` are already running: they are returned as they are and their machines are not reused.
+    """
+    busy = {id for line in keep for id in line.machines}
+    free = [m for m in machines if m.devices and m.id not in busy]
     candidates = [
         line
         for size in range(1, MAX_SPLIT + 1)
         for group in combinations(free, size)
         if (line := _line(group, info, ctx, slots))
     ]
-    lines = _choose(candidates, copies)
+    lines = [*keep, *_choose(candidates, copies - len(keep))]
     used = {id for line in lines for id in line.machines}
     return Plan(tuple(lines), tuple(m.id for m in machines if m.id not in used))
 
